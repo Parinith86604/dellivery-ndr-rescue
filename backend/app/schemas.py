@@ -49,7 +49,7 @@ class CreateSandboxNdrRequest(BaseModel):
 
 
 class TmsSyncRequest(BaseModel):
-    max_pages: int = 5
+    max_pages: Optional[int] = None
     start_conversations: bool = True
 
 

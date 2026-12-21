@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 import time
 import httpx
 import pytest
@@ -43,6 +44,40 @@ async def test_tms_auth_and_pagination():
         client = TmsClient(api_key="tms_secret_test", base_url="https://tms.test", rate_limiter=KeyRateLimiterRegistry(0))
         items = await client.fetch_all_ndrs(per_page=2)
         assert [i["ndr_id"] for i in items] == ["NDR1", "NDR2", "NDR3"]
+
+
+@pytest.mark.asyncio
+async def test_tms_full_pagination_exceeds_10_pages_and_accounts_for_2000_source_events(db_session):
+    """Verify full pagination past 10 pages (40 pages x 50 = 2,000 events) reaches next_page=None."""
+    pack_path = Path("data/source_pack/ndr_events.jsonl")
+    source_events = [json.loads(line) for line in pack_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(source_events) == 2000
+
+    per_page = 50
+    total_pages = (len(source_events) + per_page - 1) // per_page  # 40 pages (> 10 pages)
+    assert total_pages == 40
+
+    with respx.mock() as mock:
+        def _paged_2000(request: httpx.Request) -> httpx.Response:
+            page = int(request.url.params.get("page", "1"))
+            start = (page - 1) * per_page
+            chunk = source_events[start : start + per_page]
+            next_p = page + 1 if page < total_pages else None
+            return httpx.Response(
+                200,
+                json={"data": chunk, "page": page, "per_page": per_page, "total": len(source_events), "next_page": next_p},
+            )
+
+        mock.get("https://tms.test/v1/ndr").mock(side_effect=_paged_2000)
+        client = TmsClient(api_key="tms_secret_test", base_url="https://tms.test", rate_limiter=KeyRateLimiterRegistry(0))
+        items, pages_fetched, reached_end = await client.fetch_all_ndrs_paginated(per_page=per_page)
+        assert pages_fetched == 40
+        assert reached_end is True
+        assert len(items) == 2000
+
+        for item in items:
+            ingest_ndr_payload(db_session, item, source="poll")
+        assert db_session.query(NdrEvent).count() == 2000
 
 
 @pytest.mark.asyncio

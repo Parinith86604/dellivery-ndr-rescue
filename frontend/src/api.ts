@@ -85,9 +85,9 @@ export const api = {
       method: "POST",
     }),
   syncTms: () =>
-    request<{ fetched: number; ingested_new: number; conversations_started: number }>("/api/tms/sync", {
+    request<{ fetched: number; ingested_new: number; conversations_started: number; pages_fetched: number; reached_end: boolean }>("/api/tms/sync", {
       method: "POST",
-      body: JSON.stringify({ max_pages: 4, start_conversations: true }),
+      body: JSON.stringify({ max_pages: null, start_conversations: true }),
     }),
   createSandboxNdr: (reason_code: string, language: string, customer_name: string) =>
     request<{ awb: string; ndr_id: string; conversation_id: string }>("/api/tms/sandbox-ndr", {

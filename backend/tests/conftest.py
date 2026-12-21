@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
 
 from backend.app.brand_seed import ensure_default_brands
 from backend.app.database import Base
+from backend.app.safety.auth import login_rate_limiter
 from backend.app.tms.rate_limiter import rate_limiter_registry
 
 
@@ -33,5 +34,7 @@ def db_session():
 def reset_rate_limiter():
     rate_limiter_registry.clear()
     rate_limiter_registry.max_requests_per_minute = 26
+    login_rate_limiter.clear()
     yield
     rate_limiter_registry.clear()
+    login_rate_limiter.clear()

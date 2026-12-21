@@ -135,7 +135,7 @@ export function App() {
     setToast(null);
     try {
       const res = await api.syncTms();
-      setToast(`Synced ${res.fetched} TMS NDRs (${res.ingested_new} new, ${res.conversations_started} started).`);
+      setToast(`Synced ${res.fetched} TMS NDRs across ${res.pages_fetched} pages (${res.ingested_new} new, ${res.conversations_started} started, reached_end=${res.reached_end}).`);
       setWorkspaceKey((k) => k + 1);
       await loadTop();
     } catch (e) {
@@ -229,7 +229,7 @@ export function App() {
           </form>
 
           <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-            Authenticated via HttpOnly session cookie. Reviewers can find demo operator credentials in the repository <code>README.md</code>. Public evaluation endpoints remain active at <code>/api/eval/*</code>.
+            Authenticated via HttpOnly session cookie with login rate limiting. Reviewers can find shared demo credentials (for sandbox evaluation only, not production operator identities) in <code>README.md</code>. Public evaluation endpoints remain active at <code>/api/eval/*</code>.
           </div>
         </div>
       </div>

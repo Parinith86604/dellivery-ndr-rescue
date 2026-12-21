@@ -24,6 +24,8 @@ interface Props {
 export function ConversationWorkspace({ operatorName, onRefreshMetrics }: Props) {
   const [items, setItems] = useState<NdrListItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const pageSize = 100;
   const [loadingList, setLoadingList] = useState(false);
 
   const [awbFilter, setAwbFilter] = useState("");
@@ -41,7 +43,8 @@ export function ConversationWorkspace({ operatorName, onRefreshMetrics }: Props)
   const [busyAction, setBusyAction] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
 
-  const loadList = async () => {
+  const loadList = async (pageOverride?: number) => {
+    const targetPage = pageOverride ?? page;
     setLoadingList(true);
     try {
       const res = await api.listNdrs({
@@ -50,7 +53,8 @@ export function ConversationWorkspace({ operatorName, onRefreshMetrics }: Props)
         reason_code: reasonFilter,
         status: statusFilter,
         outcome: outcomeFilter,
-        limit: "150",
+        limit: String(pageSize),
+        offset: String(targetPage * pageSize),
       });
       setItems(res.items);
       setTotal(res.total);
@@ -77,8 +81,13 @@ export function ConversationWorkspace({ operatorName, onRefreshMetrics }: Props)
   };
 
   useEffect(() => {
-    loadList();
+    setPage(0);
+    loadList(0);
   }, [awbFilter, brandFilter, reasonFilter, statusFilter, outcomeFilter]);
+
+  useEffect(() => {
+    loadList(page);
+  }, [page]);
 
   useEffect(() => {
     if (selectedConvId) {
@@ -287,7 +296,7 @@ export function ConversationWorkspace({ operatorName, onRefreshMetrics }: Props)
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
               Live NDR Queue ({total})
             </span>
-            <button onClick={loadList} className="text-slate-400 hover:text-white" title="Refresh list">
+            <button onClick={() => loadList()} className="text-slate-400 hover:text-white" title="Refresh list">
               <RefreshCw className={`w-3.5 h-3.5 ${loadingList ? "animate-spin" : ""}`} />
             </button>
           </div>
@@ -333,6 +342,31 @@ export function ConversationWorkspace({ operatorName, onRefreshMetrics }: Props)
               <div className="p-6 text-center text-xs text-slate-500">No NDR events match your filters.</div>
             )}
           </div>
+          {total > pageSize && (
+            <div className="px-3 py-2 border-t border-slate-800 bg-slate-900 flex items-center justify-between text-[11px] text-slate-400">
+              <span>
+                {page * pageSize + 1}–{Math.min((page + 1) * pageSize, total)} of {total}
+              </span>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={page === 0 || loadingList}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={(page + 1) * pageSize >= total || loadingList}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Center: WhatsApp-style Chat + Customer Simulator + Operator Takeover */}

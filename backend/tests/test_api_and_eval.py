@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from backend.app.config import get_settings
 from backend.app.database import get_db
 from backend.app.main import create_app
+from backend.app.safety.auth import login_rate_limiter
 
 
 def _test_client(db_session):
@@ -73,6 +74,7 @@ def test_public_health_and_unauthenticated_ops_routes_return_401(db_session):
 
 def test_session_cookie_flags_and_logout_revocation(db_session):
     get_settings.cache_clear()
+    login_rate_limiter.clear()
     settings = get_settings()
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db_session
@@ -110,6 +112,23 @@ def test_session_cookie_flags_and_logout_revocation(db_session):
         assert client2.get("/api/metrics").status_code == 401
 
 
+def test_login_rate_limiting_blocks_brute_force_with_429(db_session):
+    get_settings.cache_clear()
+    login_rate_limiter.clear()
+    settings = get_settings()
+    try:
+        with _test_client(db_session) as client:
+            for _ in range(5):
+                r = client.post("/api/auth/login", json={"email": settings.demo_ops_email, "password": "wrong"})
+                assert r.status_code == 401
+            # 6th attempt within window must be rate-limited with 429 and Retry-After
+            r_limited = client.post("/api/auth/login", json={"email": settings.demo_ops_email, "password": settings.demo_ops_password})
+            assert r_limited.status_code == 429
+            assert "Retry-After" in r_limited.headers
+    finally:
+        login_rate_limiter.clear()
+
+
 def test_webhook_requires_shared_secret(db_session):
     get_settings.cache_clear()
     settings = get_settings()
@@ -124,6 +143,8 @@ def test_webhook_requires_shared_secret(db_session):
     with _test_client(db_session) as client:
         assert client.post("/api/webhooks/tms", json=payload).status_code == 401
         assert client.post("/api/webhooks/tms", json=payload, headers={"X-Webhook-Secret": "wrong"}).status_code == 401
+        # Query-string secrets MUST be rejected so secrets do not leak into URLs/logs
+        assert client.post(f"/api/webhooks/tms?secret={settings.effective_webhook_secret}", json=payload).status_code == 401
 
         ok = client.post(
             "/api/webhooks/tms",
@@ -133,10 +154,14 @@ def test_webhook_requires_shared_secret(db_session):
         assert ok.status_code == 200
         assert ok.json()["received"] is True
 
-        # Also works via ?secret= query param for TMS webhook URL registration
-        ok_qs = client.post(f"/api/webhooks/tms?secret={settings.effective_webhook_secret}", json=payload)
-        assert ok_qs.status_code == 200
-        assert ok_qs.json()["deduplicated"] is True
+        # Bearer header also accepted and deduplicates same ndr_id
+        ok_bearer = client.post(
+            "/api/webhooks/tms",
+            json=payload,
+            headers={"Authorization": f"Bearer {settings.effective_webhook_secret}"},
+        )
+        assert ok_bearer.status_code == 200
+        assert ok_bearer.json()["deduplicated"] is True
 
 
 def test_eval_endpoints_exact_contract_and_tms_writeback_publicly_accessible(db_session):
@@ -330,5 +355,5 @@ def test_human_takeover_and_honest_metrics_without_confirmed_tms_write(db_sessio
 
         detail = client.get(f"/api/conversations/{cid}").json()
         assert detail["conversation"]["human_takeover"] is False
-        assert detail["operator_actions"][0]["operator_name"] == "Ritu Malhotra (Ops Lead)"
+        assert detail["operator_actions"][0]["operator_name"] == "Demo Ops Reviewer (Shared Account)"
         assert len(detail["operator_actions"]) == 3

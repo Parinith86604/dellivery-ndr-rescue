@@ -9,6 +9,7 @@ from ..safety.auth import (
     SESSION_COOKIE_NAME,
     create_operator_session,
     is_secure_cookie_request,
+    login_rate_limiter,
     require_operator,
     revoke_operator_session,
 )
@@ -20,16 +21,21 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 @router.post("/login")
 def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     settings = get_settings()
+    client_key = login_rate_limiter.client_key(request)
+    login_rate_limiter.check_allowed(client_key)
+
     email_match = hmac.compare_digest(payload.email.strip().lower(), settings.demo_ops_email.lower())
     pass_match = hmac.compare_digest(payload.password, settings.demo_ops_password)
     if not (email_match and pass_match):
+        login_rate_limiter.record_failure(client_key)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
+    login_rate_limiter.record_success(client_key)
     raw_token, sess = create_operator_session(
         db,
         email=settings.demo_ops_email,
-        operator_name="Ritu Malhotra (Ops Lead)",
-        role="ops_lead",
+        operator_name="Demo Ops Reviewer (Shared Account)",
+        role="ops_demo",
     )
     response.set_cookie(
         key=SESSION_COOKIE_NAME,

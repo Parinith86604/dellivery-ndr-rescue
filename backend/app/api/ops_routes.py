@@ -172,7 +172,7 @@ def list_ndrs(
     reason_code: Optional[str] = Query(default=None),
     status: Optional[str] = Query(default=None),
     outcome: Optional[str] = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=2500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
@@ -632,9 +632,12 @@ async def provision_sandbox_tenant(db: Session = Depends(get_db)):
     if not key:
         raise HTTPException(status_code=502, detail="TMS did not return api_key")
     _RUNTIME_TMS_KEY = key
-    # Sync first 2 pages right away so the user sees live TMS shipments immediately
     auth_client = TmsClient(api_key=key)
-    ndrs = await auth_client.fetch_all_ndrs(status="open", per_page=50, max_pages=2)
+    ndrs, pages_fetched, reached_end = await auth_client.fetch_all_ndrs_paginated(
+        status="open",
+        per_page=50,
+        max_pages=None,
+    )
     orchestrator = ConversationOrchestrator()
     ingested = 0
     for item in ndrs:
@@ -643,7 +646,13 @@ async def provision_sandbox_tenant(db: Session = Depends(get_db)):
             ingested += 1
         if not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
             orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
-    return {"tenant_id": res.get("tenant_id"), "tms_connected": True, "ingested": ingested}
+    return {
+        "tenant_id": res.get("tenant_id"),
+        "tms_connected": True,
+        "ingested": ingested,
+        "pages_fetched": pages_fetched,
+        "reached_end": reached_end,
+    }
 
 
 @router.post("/tms/sync")
@@ -652,7 +661,11 @@ async def sync_tms_ndrs(payload: TmsSyncRequest, db: Session = Depends(get_db)):
     if not key:
         raise HTTPException(status_code=400, detail="TMS_API_KEY not configured")
     client = TmsClient(api_key=key)
-    ndrs = await client.fetch_all_ndrs(status="open", per_page=50, max_pages=payload.max_pages)
+    ndrs, pages_fetched, reached_end = await client.fetch_all_ndrs_paginated(
+        status="open",
+        per_page=50,
+        max_pages=payload.max_pages,
+    )
     orchestrator = ConversationOrchestrator()
     ingested = 0
     started = 0
@@ -663,7 +676,13 @@ async def sync_tms_ndrs(payload: TmsSyncRequest, db: Session = Depends(get_db)):
         if payload.start_conversations and not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
             orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
             started += 1
-    return {"fetched": len(ndrs), "ingested_new": ingested, "conversations_started": started}
+    return {
+        "fetched": len(ndrs),
+        "ingested_new": ingested,
+        "conversations_started": started,
+        "pages_fetched": pages_fetched,
+        "reached_end": reached_end,
+    }
 
 
 @router.post("/tms/sandbox-ndr")

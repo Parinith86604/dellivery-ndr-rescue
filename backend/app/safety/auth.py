@@ -1,8 +1,12 @@
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import math
 import secrets
+import threading
+import time
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
@@ -12,6 +16,62 @@ from ..database import get_db
 from ..models import OperatorSession
 
 SESSION_COOKIE_NAME = "ndr_session"
+
+
+class LoginRateLimiter:
+    """Thread-safe sliding-window login brute-force protection per client IP."""
+
+    def __init__(self, max_failures: int = 5, window_seconds: float = 60.0):
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self._failures: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def client_key(request: Request) -> str:
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+        if request.client and request.client.host:
+            return request.client.host
+        return "unknown"
+
+    def check_allowed(self, client_key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            q = self._failures.get(client_key)
+            if not q:
+                return
+            cutoff = now - self.window_seconds
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= self.max_failures:
+                retry_after = max(1, math.ceil((q[0] + self.window_seconds) - now))
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many failed login attempts; please try again shortly",
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+    def record_failure(self, client_key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            q = self._failures.setdefault(client_key, deque())
+            cutoff = now - self.window_seconds
+            while q and q[0] <= cutoff:
+                q.popleft()
+            q.append(now)
+
+    def record_success(self, client_key: str) -> None:
+        with self._lock:
+            self._failures.pop(client_key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._failures.clear()
+
+
+login_rate_limiter = LoginRateLimiter()
 
 
 @dataclass
@@ -36,7 +96,6 @@ def create_operator_session(db: Session, *, email: str, operator_name: str, role
     token_hash = hash_session_token(raw_token)
     expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.session_ttl_hours)
 
-    # Prune expired sessions opportunistically
     db.query(OperatorSession).filter(OperatorSession.expires_at < datetime.now(timezone.utc)).delete()
 
     session_row = OperatorSession(
@@ -92,6 +151,7 @@ def require_operator(request: Request, db: Session = Depends(get_db)) -> Operato
 
 
 def verify_webhook_secret(request: Request) -> None:
+    """Verify TMS webhook shared secret using header authentication only (never query-string secrets)."""
     settings = get_settings()
     expected = settings.effective_webhook_secret
 
@@ -100,11 +160,9 @@ def verify_webhook_secret(request: Request) -> None:
         auth_hdr = request.headers.get("Authorization", "")
         if auth_hdr.lower().startswith("bearer "):
             candidate = auth_hdr[7:].strip()
-    if not candidate:
-        candidate = request.query_params.get("secret", "").strip()
 
     if not candidate or not hmac.compare_digest(candidate, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid webhook secret",
+            detail="Invalid webhook secret header",
         )

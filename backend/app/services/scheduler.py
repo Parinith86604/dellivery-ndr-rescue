@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 
@@ -12,6 +13,7 @@ from ..tms.ingestion import ingest_ndr_payload
 
 logger = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler()
+_POLL_LOCK = asyncio.Lock()
 
 SCHEDULER_METRICS: dict[str, object] = {
     "poll_runs": 0,
@@ -24,43 +26,53 @@ SCHEDULER_METRICS: dict[str, object] = {
 }
 
 
-async def poll_tms_and_initiate_job() -> int:
-    settings = get_settings()
-    SCHEDULER_METRICS["poll_runs"] = int(SCHEDULER_METRICS["poll_runs"]) + 1
-    SCHEDULER_METRICS["last_poll_at"] = datetime.now(timezone.utc).isoformat()
-    if not settings.tms_api_key:
+async def poll_tms_and_initiate_job(max_pages: int | None = None) -> int:
+    if _POLL_LOCK.locked():
+        logger.info("Scheduled TMS poll skipped because previous poll is still running")
         return 0
-    client = TmsClient(api_key=settings.tms_api_key)
-    orchestrator = ConversationOrchestrator()
-    try:
-        ndrs = await client.fetch_all_ndrs(status="open", per_page=50, max_pages=10)
-    except Exception as exc:
-        SCHEDULER_METRICS["last_poll_error"] = type(exc).__name__
-        logger.warning("Scheduled TMS poll failed: %s", type(exc).__name__)
-        return 0
+    async with _POLL_LOCK:
+        settings = get_settings()
+        SCHEDULER_METRICS["poll_runs"] = int(SCHEDULER_METRICS["poll_runs"]) + 1
+        SCHEDULER_METRICS["last_poll_at"] = datetime.now(timezone.utc).isoformat()
+        if not settings.tms_api_key:
+            return 0
+        client = TmsClient(api_key=settings.tms_api_key)
+        orchestrator = ConversationOrchestrator()
+        try:
+            ndrs, pages_fetched, reached_end = await client.fetch_all_ndrs_paginated(
+                status="open",
+                per_page=50,
+                max_pages=max_pages,
+            )
+        except Exception as exc:
+            SCHEDULER_METRICS["last_poll_error"] = type(exc).__name__
+            logger.warning("Scheduled TMS poll failed: %s", type(exc).__name__)
+            return 0
 
-    SCHEDULER_METRICS["last_poll_error"] = None
-    db = SessionLocal()
-    created_count = 0
-    try:
-        for item in ndrs:
-            ndr, is_new = ingest_ndr_payload(db, item, source="poll")
-            if is_new:
-                created_count += 1
-                existing_conv = db.query(Conversation).filter(Conversation.awb == ndr.awb).first()
-                if existing_conv is None:
-                    orchestrator.start_conversation(
-                        db,
-                        awb=ndr.awb,
-                        ndr_id=ndr.ndr_id,
-                        reason_code=ndr.reason_code,
-                    )
-        SCHEDULER_METRICS["last_poll_ingested"] = created_count
-        if created_count:
-            logger.info("Scheduled TMS poll ingested %d new NDR events", created_count)
-    finally:
-        db.close()
-    return created_count
+        SCHEDULER_METRICS["last_poll_error"] = None
+        SCHEDULER_METRICS["last_poll_pages"] = pages_fetched
+        SCHEDULER_METRICS["last_poll_reached_end"] = reached_end
+        db = SessionLocal()
+        created_count = 0
+        try:
+            for item in ndrs:
+                ndr, is_new = ingest_ndr_payload(db, item, source="poll")
+                if is_new:
+                    created_count += 1
+                    existing_conv = db.query(Conversation).filter(Conversation.awb == ndr.awb).first()
+                    if existing_conv is None:
+                        orchestrator.start_conversation(
+                            db,
+                            awb=ndr.awb,
+                            ndr_id=ndr.ndr_id,
+                            reason_code=ndr.reason_code,
+                        )
+            SCHEDULER_METRICS["last_poll_ingested"] = created_count
+            if created_count:
+                logger.info("Scheduled TMS poll ingested %d new NDR events across %d pages (reached_end=%s)", created_count, pages_fetched, reached_end)
+        finally:
+            db.close()
+        return created_count
 
 
 def check_no_reply_reminders_job() -> int:

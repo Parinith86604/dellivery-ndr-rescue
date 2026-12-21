@@ -51,7 +51,7 @@ Implemented in [`backend/app/models.py`](file:///D:/Dellivery-NDR-Rescue/backend
 
 ## 3. Event Ingestion & Deduplication Flow
 
-1. **Dual Ingestion:** APScheduler polls `GET /v1/ndr?status=open&page=1&per_page=50` looping until `next_page is null`, while `POST /api/webhooks/tms` receives push `ndr.created` events immediately.
+1. **Dual Ingestion:** APScheduler polls `GET /v1/ndr?status=open&page=1&per_page=50` looping unconditionally until `next_page is null` (e.g., 40 pages for all 2,000 sandbox NDRs), while `POST /api/webhooks/tms` (authenticated via header-only `X-Webhook-Secret` / `Authorization: Bearer`) receives push `ndr.created` events immediately.
 2. **Deduplication:** `ingest_ndr_payload()` checks `ndr_events.ndr_id` (`UNIQUE`) and normalizes `Customer` by `phone_hash`, preventing duplicate NDRs or duplicate outreach conversations.
 3. **Evaluation Hook:** `POST /api/eval/conversations` looks up the shipment's NDR via `GET /v1/ndr?awb={awb}` and `GET /v1/shipments/{awb}` using the supplied `tms_api_key`, ingests idempotently, and returns the opening greeting.
 

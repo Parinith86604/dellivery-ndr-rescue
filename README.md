@@ -9,7 +9,7 @@ Dellivery NDR Rescue ingests failed COD delivery events from the Dellivery TMS A
 ## Key Features
 
 - **Resilient TMS Integration (`backend/app/tms/`)**:
-  - Paginated `GET /v1/ndr` polling (`next_page` loop) + `POST /api/webhooks/tms` receiver deduplicated by `ndr_id`.
+  - Full unbounded paginated `GET /v1/ndr` polling (`next_page` loop until `null`, accounting for all 2,000 events across 40 pages) + `POST /api/webhooks/tms` receiver deduplicated by `ndr_id`.
   - Global per-API-key rate limiter (`26 req/min` cap < 30 rpm TMS limit) + synchronized `Retry-After` cooldown on HTTP `429`.
   - Exponential backoff with jitter on HTTP `5xx` and transport timeouts.
   - Persistent `Idempotency-Key` records + DB `action_dedup_key` constraints preventing duplicate re-attempt bookings.
@@ -25,8 +25,9 @@ Dellivery NDR Rescue ingests failed COD delivery events from the Dellivery TMS A
   - Outbound policy guardrail prevents false promises of refunds, discounts, or fee waivers.
 - **Ops Console Authentication (`backend/app/safety/auth.py`, `auth_routes.py`)**:
   - Server-side database sessions (`operator_sessions` table storing SHA-256 token hashes) issued via `HttpOnly`, `SameSite=Lax`, `Secure` (on HTTPS/production) cookies (`ndr_session`).
+  - Sliding-window **login rate limiting** (`5` failed attempts per IP per `60s` returns HTTP `429` with `Retry-After`) protects against brute-force attempts on the shared judge demo account.
   - All operations routes (`/api/metrics`, `/api/ndrs`, `/api/conversations/*`, `/api/brands*`, `/api/pincodes/*`, `/api/tms/*`, `/api/audit/*`, `/api/evaluation/summary`, `/api/scheduler/status`) require authenticated sessions (`HTTP 401` when unauthenticated).
-  - TMS webhooks (`POST /api/webhooks/tms`) enforce constant-time shared-secret verification (`X-Webhook-Secret`, `Authorization: Bearer`, or `?secret=`).
+  - TMS webhooks (`POST /api/webhooks/tms`) enforce constant-time **header-only** shared-secret verification (`X-Webhook-Secret` or `Authorization: Bearer`); query-string secrets are explicitly rejected so secrets cannot leak into proxy/access logs.
   - Public endpoints are strictly `GET /health` (zero PII) and `POST /api/eval/conversations*` (when `ENABLE_EVAL_ENDPOINTS=true`). No credentials or passwords are embedded in frontend source code.
 - **Operations Console & WhatsApp Simulator (`frontend/`)**:
   - Protected behind an operator login screen with zero embedded passwords in client bundles.
@@ -121,9 +122,11 @@ Open `http://localhost:8000` in your browser.
 
 ## Demo Login
 
-The Operations Console enforces session-cookie authentication (`POST /api/auth/login`) and starts on a dedicated sign-in screen. Reviewers and judges can sign in using the default server demo credentials (configured via `DEMO_OPS_EMAIL` / `DEMO_OPS_PASSWORD`, never embedded in frontend code):
+The Operations Console enforces session-cookie authentication (`POST /api/auth/login`) with sliding-window login rate limiting (`429 Retry-After` after 5 failed attempts in 60s) and starts on a dedicated sign-in screen. Reviewers and judges can sign in using the **shared sandbox demo credentials** below (configured via `DEMO_OPS_EMAIL` / `DEMO_OPS_PASSWORD`, never embedded in frontend code):
 - **Email:** `ops@dellivery.in`
 - **Password:** `dellivery-ops-2026`
+
+> **Security Note:** These are **shared demonstration credentials** intended strictly for competition evaluation of the sandbox console — not individual production operator identities. For any production rollout, rotate or disable `DEMO_OPS_*` and connect individual operator SSO/OIDC accounts.
 
 ---
 
@@ -148,7 +151,7 @@ The Operations Console enforces session-cookie authentication (`POST /api/auth/l
 ```powershell
 .\.venv\Scripts\pytest -v backend\tests
 ```
-**23 / 23 tests passing**, covering authentication & unauthenticated `401` enforcement, `HttpOnly`/`Secure`/`SameSite=lax` cookie flags, server-side logout revocation, webhook shared-secret verification, TMS pagination, per-key rate limiting, `Retry-After` `429` handling, `5xx` backoff, lost-write response timeline reconciliation, persistent `Idempotency-Key` reuse, duplicate NDR dedup, duplicate reschedule prevention, IST Sunday & out-of-range rejection, pincode validation, customer confirmations, STOP persistence, single no-reply reminder, abuse/off-topic handling, Tamil/Hindi/unseen multilingual phrasing, PII-redacted optional LLM fallback, background scheduler execution, restart persistence, human takeover, honest metrics, and public `/api/eval/*` contracts.
+**26 / 26 tests passing** (expanded from the prior 24/24 baseline), covering authentication & unauthenticated `401` enforcement, `HttpOnly`/`Secure`/`SameSite=lax` cookie flags, login brute-force rate limiting (`429 Retry-After`), server-side logout revocation, header-only webhook shared-secret verification (rejecting query-string secrets), TMS full pagination (>10 pages across 40 pages / all 2,000 source dataset events until `next_page=null`), per-key rate limiting, `Retry-After` `429` handling, `5xx` backoff, lost-write response timeline reconciliation, persistent `Idempotency-Key` reuse, duplicate NDR dedup, duplicate reschedule prevention, IST Sunday & out-of-range rejection, pincode validation, customer confirmations, STOP persistence & eval-mode AWB isolation, single no-reply reminder, abuse/off-topic handling, Tamil/Hindi/unseen multilingual phrasing, PII-redacted optional LLM fallback, background scheduler execution, restart persistence, human takeover, honest metrics, and public `/api/eval/*` contracts.
 
 ### 300-Conversation Evaluation Harness
 ```powershell

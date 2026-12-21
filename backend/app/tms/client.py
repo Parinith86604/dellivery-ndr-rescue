@@ -220,13 +220,22 @@ class TmsClient:
             params["awb"] = awb
         return await self._request("GET", "/v1/ndr", params=params)
 
-    async def fetch_all_ndrs(self, status: str = "open", per_page: int = 50, max_pages: int = 100) -> list[dict[str, Any]]:
+    async def fetch_all_ndrs_paginated(
+        self,
+        status: str = "open",
+        per_page: int = 50,
+        max_pages: int | None = None,
+    ) -> tuple[list[dict[str, Any]], int, bool]:
+        """Paginate GET /v1/ndr until next_page is None (or optional max_pages cap).
+
+        Returns (items, pages_fetched, reached_end).
+        """
         collected: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         page: int | None = 1
         pages_fetched = 0
 
-        while page is not None and pages_fetched < max_pages:
+        while page is not None and (max_pages is None or pages_fetched < max_pages):
             res = await self.list_ndrs(status=status, page=page, per_page=per_page)
             for item in res.get("data") or []:
                 nid = item.get("ndr_id")
@@ -235,7 +244,16 @@ class TmsClient:
                     collected.append(item)
             page = res.get("next_page")
             pages_fetched += 1
-        return collected
+        return collected, pages_fetched, page is None
+
+    async def fetch_all_ndrs(
+        self,
+        status: str = "open",
+        per_page: int = 50,
+        max_pages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        items, _, _ = await self.fetch_all_ndrs_paginated(status=status, per_page=per_page, max_pages=max_pages)
+        return items
 
     async def get_ndr_by_awb(self, awb: str) -> dict[str, Any] | None:
         for st in ("open", "closed"):

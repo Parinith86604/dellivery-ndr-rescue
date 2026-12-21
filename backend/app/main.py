@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -17,11 +18,12 @@ from .config import get_settings
 from .database import Base, SessionLocal, engine, ensure_schema_migrations
 from .models import Conversation, NdrEvent
 from .safety.logging_filter import configure_safe_logging
-from .services.scheduler import start_scheduler, stop_scheduler
+from .services.scheduler import poll_tms_and_initiate_job, start_scheduler, stop_scheduler
 from .tms.client import TmsClient
 from .tms.ingestion import ingest_ndr_payload
 
 logger = logging.getLogger(__name__)
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
 async def _bootstrap_initial_data() -> None:
@@ -30,33 +32,39 @@ async def _bootstrap_initial_data() -> None:
     try:
         ensure_default_brands(db)
         existing_count = db.query(NdrEvent).count()
-        if existing_count > 0:
-            return
 
         orchestrator = ConversationOrchestrator()
         if settings.tms_api_key:
-            try:
-                client = TmsClient(api_key=settings.tms_api_key)
-                ndrs = await client.fetch_all_ndrs(status="open", per_page=50, max_pages=2)
-                for item in ndrs:
-                    ndr, _ = ingest_ndr_payload(db, item, source="poll")
-                    if not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
-                        orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
-                logger.info("Bootstrapped %d NDR events from live TMS", len(ndrs))
-                return
-            except Exception as exc:
-                logger.warning("Initial TMS bootstrap skipped (%s)", type(exc).__name__)
+            # Ensure full TMS pagination runs in the background without blocking startup /health,
+            # while guaranteeing page 1 is ready immediately if DB is empty.
+            if existing_count == 0:
+                try:
+                    client = TmsClient(api_key=settings.tms_api_key)
+                    first_page = await client.list_ndrs(status="open", page=1, per_page=50)
+                    for item in first_page.get("data") or []:
+                        ndr, _ = ingest_ndr_payload(db, item, source="poll")
+                        if not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
+                            orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
+                except Exception as exc:
+                    logger.warning("Initial TMS page 1 bootstrap skipped (%s)", type(exc).__name__)
+            if settings.app_env != "test":
+                task = asyncio.create_task(poll_tms_and_initiate_job(max_pages=None))
+                _BACKGROUND_TASKS.add(task)
+                task.add_done_callback(_BACKGROUND_TASKS.discard)
+            return
 
-        # Fallback: seed 50 diverse pilot events from source_pack when running without pre-configured TMS key
+        if existing_count > 0:
+            return
+
+        # Fallback: ingest the full pilot pack (2,000 events) when running without TMS_API_KEY
         pack_path = Path("data/source_pack/ndr_events.jsonl")
         if pack_path.exists() and settings.app_env != "test":
-            with pack_path.open(encoding="utf-8") as f:
-                lines = [json.loads(line) for _, line in zip(range(50), f) if line.strip()]
+            lines = [json.loads(line) for line in pack_path.read_text(encoding="utf-8").splitlines() if line.strip()]
             for item in lines:
                 ndr, _ = ingest_ndr_payload(db, item, source="pilot_pack")
                 if not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
                     orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
-            logger.info("Bootstrapped %d pilot pack NDR events into database", len(lines))
+            logger.info("Bootstrapped all %d pilot pack NDR events into database", len(lines))
     finally:
         db.close()
 
