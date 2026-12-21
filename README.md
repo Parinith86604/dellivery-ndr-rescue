@@ -156,8 +156,9 @@ Covers TMS pagination, per-key rate limiting, `Retry-After` 429 handling, HTTP 5
 
 ## Deployment
 
-- **Live Application URL:** *(updated upon deployment)*
-- **GitHub Repository:** *(updated upon public repository push)*
+- **Live Application URL:** https://dellivery-ndr-rescue-mf6u.onrender.com
+- **GitHub Repository:** https://github.com/Parinith86604/dellivery-ndr-rescue
+- **Hosting Architecture:** Docker Web Service on Render (Singapore) + Persistent Neon PostgreSQL (`ap-southeast-1`)
 
 ---
 
