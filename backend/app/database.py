@@ -54,13 +54,16 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def ensure_schema_migrations(target_engine) -> None:
-    """Idempotently add new columns when upgrading an existing SQLite/PostgreSQL schema."""
+    """Idempotently add new columns and apply safe security migrations on SQLite/PostgreSQL."""
+    from .safety.crypto import migrate_plaintext_eval_tms_keys
+
     insp = inspect(target_engine)
     if "conversations" in insp.get_table_names():
         cols = {c["name"] for c in insp.get_columns("conversations")}
         if "channel" not in cols:
             with target_engine.begin() as conn:
                 conn.execute(text("ALTER TABLE conversations ADD COLUMN channel VARCHAR(32) NOT NULL DEFAULT 'web_simulator'"))
+    migrate_plaintext_eval_tms_keys(target_engine)
 
 
 def get_db():

@@ -27,6 +27,7 @@ from ..models import (
     TmsWriteOperation,
 )
 from ..safety.auth import OperatorContext, require_operator, verify_webhook_secret
+from ..safety.crypto import decrypt_eval_tms_api_key
 from ..schemas import (
     BrandConfigUpdate,
     CreateSandboxNdrRequest,
@@ -191,9 +192,9 @@ def list_ndrs(
 
     if not status and not outcome:
         total = q.count()
-        rows = q.order_by(NdrEvent.attempted_at.desc()).offset(offset).limit(limit).all()
+        rows = q.order_by(NdrEvent.attempted_at.desc(), NdrEvent.ndr_id.asc()).offset(offset).limit(limit).all()
     else:
-        rows = q.order_by(NdrEvent.attempted_at.desc()).all()
+        rows = q.order_by(NdrEvent.attempted_at.desc(), NdrEvent.ndr_id.asc()).all()
 
     # Map latest conversation per AWB cleanly without duplicating AWB rows
     awbs = [ship.awb for _, ship, _ in rows]
@@ -416,7 +417,8 @@ async def simulate_customer_reply(
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    key = conv.eval_tms_api_key or _active_tms_key()
+    decrypted_key = decrypt_eval_tms_api_key(conv.eval_tms_api_key) if conv.eval_tms_api_key else None
+    key = decrypted_key or _active_tms_key()
     client = TmsClient(api_key=key) if key else None
     orchestrator = ConversationOrchestrator()
     replies = await orchestrator.process_customer_message(

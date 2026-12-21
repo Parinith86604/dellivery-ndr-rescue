@@ -93,7 +93,8 @@ Implemented in [`backend/app/tms/client.py`](file:///D:/Dellivery-NDR-Rescue/bac
 
 ## 6. Privacy & Safety Design
 
-- **PII Redaction:** `redact_pii()` masks Indian mobile numbers, customer names, addresses, AWBs, 6-digit pincodes, and Bearer/API tokens before any LLM prompt (`LlmClassifier`) and in Python's global logging filter (`PiiRedactingFilter`).
+- **PII Redaction:** `redact_pii()` and `PiiRedactingFilter` mask Indian mobile numbers, customer names, full street/landmark addresses (`redact_addresses=True`), AWBs, 6-digit pincodes, raw customer messages/payload dicts, and Bearer/API tokens before any LLM prompt (`LlmClassifier`) and in application logs.
+- **Credential Encryption at Rest:** `Conversation.eval_tms_api_key` is encrypted at rest using AES-256-GCM (`enc:v1:` AEAD ciphertext) with a key derived via HKDF-SHA256 from persistent `SECRET_KEY`, decrypted only at TMS client instantiation time, and migrated idempotently on startup (`ensure_schema_migrations()`).
 - **Zero-Key Operation:** Local deterministic NLU + template engine handles all 4 languages without sending customer PII off-box, operating at ₹0.00/shipment in fallback mode while supporting optional PII-redacted OpenAI/Gemini enhancement.
 - **Outbound Guardrail:** `enforce_outbound_guardrails()` scans every outgoing agent message against forbidden discount/refund/cashback promise patterns prior to persistence and delivery.
 

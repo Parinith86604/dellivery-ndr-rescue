@@ -2,12 +2,34 @@ import hashlib
 import re
 from typing import Iterable
 
-_PHONE_RE = re.compile(r"(?:\+?91[\s-]?)?[6-9]\d{9}\b")
-_AWB_RE = re.compile(r"\bDLV[A-Z0-9]{4,}\b", re.IGNORECASE)
+_PHONE_RE = re.compile(r"(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}\b")
+_AWB_RE = re.compile(r"\bDLV[A-Z0-9_-]{3,}\b", re.IGNORECASE)
 _PINCODE_RE = re.compile(r"\b[1-9]\d{5}\b")
-_TOKEN_RE = re.compile(r"(?:Bearer\s+[A-Za-z0-9._-]+|\btms_[A-Za-z0-9]+\b|\bsk-[A-Za-z0-9_-]+\b|\bAIza[A-Za-z0-9_-]+\b)")
+_TOKEN_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._~+/-]+=*|\btms_[A-Za-z0-9_-]{3,}\b|\bsk-[A-Za-z0-9_-]{4,}\b|\bAIza[A-Za-z0-9_-]{6,}\b|\benc:v\d+:[A-Za-z0-9_=-]{8,}\b)"
+)
+_SECRET_KV_RE = re.compile(
+    r"(\b(?:tms_api_key|eval_tms_api_key|api_key|x-webhook-secret|webhook_secret|secret_key|ndr_session|password|authorization)\b\s*[:=]\s*['\"]?)([^'\",\s;}\)]+)",
+    re.IGNORECASE,
+)
+_ADDR_SUFFIXES = (
+    r"flat|house(?:\s*no)?|h\.?\s*no|plot(?:\s*no)?|room|door(?:\s*no)?|"
+    r"apt|apartment|apartments|residency|towers|heights|enclave|estate|villas|"
+    r"sector|phase|stage|block|layout|extension|extn|lines|"
+    r"salai|marg|lane|ln|street|st|cross|nagar|colony|road|rd|"
+    r"vihar|puram|bagh|park|bazaar|chowk|avenue|ave|society"
+)
+_ADDR_STARTERS = (
+    r"flat|house(?:\s*no)?|h\.?\s*no|plot(?:\s*no)?|room(?:\s*no)?|door(?:\s*no)?|"
+    r"apt|apartment|apartments|sector|phase|stage|block\s*[A-Za-z0-9]|"
+    r"street|lane|colony|nagar|road|salai|landmark|c/o|s/o|w/o|d/o|"
+    r"near\s+(?-i:[A-Z0-9])|opp(?:osite)?\s+(?-i:[A-Z0-9])|behind\s+(?-i:[A-Z0-9])"
+)
 _ADDRESS_HINT_RE = re.compile(
-    r"(?:flat|house|plot|room|door|apt|apartment|sector|lane|street|cross|nagar|colony|road|rd)\s*[:#-]?\s*[A-Za-z0-9,./\-\s]{4,60}",
+    rf"(?:"
+    rf"\b(?:[A-Za-z]{{1,2}}-?)?\d{{1,5}}(?:/[A-Za-z0-9-]+)?[\s,]+(?:[A-Za-z0-9'.()-]+[\s,]+){{0,4}}(?:{_ADDR_SUFFIXES})\b(?:[\s,./-]*[A-Za-z0-9'()\-]+){{0,5}}"
+    rf"|\b(?:{_ADDR_STARTERS})\b\s*[:#.-]?\s*[A-Za-z0-9,./\-#\s]{{3,65}}"
+    rf")",
     re.IGNORECASE,
 )
 
@@ -41,6 +63,7 @@ def redact_pii(
         return ""
     masked = text
     masked = _TOKEN_RE.sub("[KEY_REDACTED]", masked)
+    masked = _SECRET_KV_RE.sub(r"\1[KEY_REDACTED]", masked)
     masked = _PHONE_RE.sub("[PHONE_REDACTED]", masked)
     masked = _AWB_RE.sub("[AWB_REDACTED]", masked)
 

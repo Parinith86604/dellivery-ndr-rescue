@@ -16,6 +16,7 @@ from ..models import (
     Shipment,
     ShipmentTimeline,
 )
+from ..safety.crypto import decrypt_eval_tms_api_key, encrypt_eval_tms_api_key
 from ..safety.guardrails import enforce_outbound_guardrails
 from ..safety.pii import hash_phone
 from ..tms.client import TmsClient, TmsValidationError, TmsWriteError
@@ -149,7 +150,7 @@ class ConversationOrchestrator:
             opted_out=already_opted_out,
             eval_mode=eval_mode,
             channel=channel or ("eval_api" if eval_mode else "web_simulator"),
-            eval_tms_api_key=eval_tms_api_key,
+            eval_tms_api_key=encrypt_eval_tms_api_key(eval_tms_api_key),
             llm_mode="llm" if self.llm.active else "deterministic",
         )
         db.add(conv)
@@ -275,7 +276,8 @@ class ConversationOrchestrator:
             db.commit()
             return []
 
-        client = tms_client or TmsClient(api_key=conv.eval_tms_api_key or None)
+        decrypted_eval_key = decrypt_eval_tms_api_key(conv.eval_tms_api_key) if conv.eval_tms_api_key else None
+        client = tms_client or TmsClient(api_key=decrypted_eval_key or None)
         collected = dict(conv.collected_data or {})
         replies: list[Message] = []
         allowed_actions = set(brand_cfg.allowed_actions or ["reattempt", "address_update", "prepaid", "rto"])

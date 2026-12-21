@@ -15,6 +15,8 @@ from ..schemas import (
 from ..tms.client import TmsApiError, TmsClient
 from ..tms.ingestion import ingest_ndr_payload
 
+from ..safety.crypto import decrypt_eval_tms_api_key, encrypt_eval_tms_api_key
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/eval", tags=["evaluation"])
 
@@ -67,7 +69,7 @@ async def create_eval_conversation(
         reason_code=ndr_event.reason_code,
         eval_mode=True,
         channel="eval_api",
-        eval_tms_api_key=payload.tms_api_key,
+        eval_tms_api_key=encrypt_eval_tms_api_key(payload.tms_api_key),
     )
     return EvalCreateConversationResponse(
         conversation_id=conv.id,
@@ -88,7 +90,8 @@ async def send_eval_message(
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    client = TmsClient(api_key=conv.eval_tms_api_key or get_settings().tms_api_key)
+    decrypted_key = decrypt_eval_tms_api_key(conv.eval_tms_api_key) if conv.eval_tms_api_key else None
+    client = TmsClient(api_key=decrypted_key or get_settings().tms_api_key)
     orchestrator = ConversationOrchestrator()
     replies = await orchestrator.process_customer_message(
         db,

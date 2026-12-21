@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import ssl
 import uuid
 from datetime import datetime, timezone
@@ -16,9 +17,16 @@ _SHARED_SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 from ..config import get_settings
 from ..models import IdempotencyRecord, Shipment, ShipmentTimeline, TmsWriteOperation
+from ..safety.pii import redact_pii
 from .rate_limiter import KeyRateLimiterRegistry, rate_limiter_registry
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_log_path(path: str) -> str:
+    safe = re.sub(r"(/v1/shipments/)[^/?]+", r"\1[AWB_REDACTED]", path)
+    safe = re.sub(r"(/v1/pincodes/)[^/?]+", r"\1[PINCODE_REDACTED]", safe)
+    return redact_pii(safe, redact_addresses=True, redact_pincodes=True)
 
 
 class TmsApiError(Exception):
@@ -157,7 +165,7 @@ class TmsClient:
                     )
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     last_exc = exc
-                    logger.warning("TMS %s %s transport error on attempt %d: %s", method, path, attempt + 1, type(exc).__name__)
+                    logger.warning("TMS %s %s transport error on attempt %d: %s", method, _safe_log_path(path), attempt + 1, type(exc).__name__)
                     if attempt >= self.max_retries:
                         raise TmsApiError(f"TMS request failed after retries: {type(exc).__name__}") from exc
                     await asyncio.sleep(self._backoff_delay(attempt))
@@ -166,14 +174,14 @@ class TmsClient:
                 if resp.status_code == 429:
                     retry_after = _parse_retry_after(resp.headers.get("Retry-After"), default=2.0)
                     self.rate_limiter.notify_rate_limited(limiter_key, retry_after)
-                    logger.warning("TMS 429 rate limited on %s %s; waiting %.2fs", method, path, retry_after)
+                    logger.warning("TMS 429 rate limited on %s %s; waiting %.2fs", method, _safe_log_path(path), retry_after)
                     if attempt >= self.max_retries:
                         raise TmsApiError("TMS rate limit exceeded after retries", status_code=429)
                     await asyncio.sleep(retry_after)
                     continue
 
                 if resp.status_code >= 500:
-                    logger.warning("TMS %d on %s %s (attempt %d)", resp.status_code, method, path, attempt + 1)
+                    logger.warning("TMS %d on %s %s (attempt %d)", resp.status_code, method, _safe_log_path(path), attempt + 1)
                     if attempt >= self.max_retries:
                         raise TmsApiError(f"TMS server error {resp.status_code}", status_code=resp.status_code, body=resp.text)
                     await asyncio.sleep(self._backoff_delay(attempt))
