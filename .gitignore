@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Databases & local data
+*.db
+*.sqlite
+*.sqlite3
+data/local_*.db
+data/ndr_rescue.db*
+1797832543967-dellivery_pack_v1.zip
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
