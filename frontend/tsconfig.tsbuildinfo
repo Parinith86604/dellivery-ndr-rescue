@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/brandconfigpanel.tsx","./src/components/conversationworkspace.tsx","./src/components/evalandsafetypanel.tsx","./src/components/metricsoverview.tsx"],"version":"5.9.3"}
