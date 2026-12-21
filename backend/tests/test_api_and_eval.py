@@ -222,6 +222,59 @@ def test_eval_endpoints_exact_contract_and_tms_writeback_publicly_accessible(db_
             assert m["rescued_shipments"] == 1
 
 
+def test_eval_stop_does_not_poison_separate_awb_with_same_sandbox_phone(db_session):
+    get_settings.cache_clear()
+    with respx.mock(assert_all_called=False) as mock:
+        for awb, rc in (("DLVSBX1", "CUSTOMER_NOT_REACHABLE"), ("DLVSBX2", "COD_NOT_READY")):
+            mock.get("https://d2fx6o52qv8n2b.cloudfront.net/v1/ndr", params={"status": "open", "page": 1, "per_page": 10, "awb": awb}).mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "ndr_id": f"NDR-{awb}",
+                                "awb": awb,
+                                "brand": "Wakefit",
+                                "reason_code": rc,
+                                "customer": {"name": "Sandbox", "phone": "9167021521", "preferred_language": "en"},
+                                "address": {"line1": "108 Civil Lines", "city": "Mumbai", "pincode": "400013"},
+                            }
+                        ],
+                        "page": 1,
+                        "per_page": 10,
+                        "total": 1,
+                        "next_page": None,
+                    },
+                )
+            )
+            mock.get(f"https://d2fx6o52qv8n2b.cloudfront.net/v1/shipments/{awb}").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={"awb": awb, "brand": "Wakefit", "status": "NDR", "payment_mode": "COD", "cod_amount": 399, "opted_out": False, "timeline": []},
+                )
+            )
+        mock.post("https://d2fx6o52qv8n2b.cloudfront.net/v1/shipments/DLVSBX1/opt-out").mock(
+            return_value=httpx.Response(200, json={"awb": "DLVSBX1", "opted_out": True})
+        )
+        mock.post("https://d2fx6o52qv8n2b.cloudfront.net/v1/shipments/DLVSBX2/payment-mode").mock(
+            return_value=httpx.Response(200, json={"awb": "DLVSBX2", "payment_mode": "PREPAID_PENDING", "payment_link": "https://pay.dellivery.example/DLVSBX2"})
+        )
+
+        with _test_client(db_session) as client:
+            c1 = client.post("/api/eval/conversations", json={"awb": "DLVSBX1", "tms_api_key": "k"}).json()["conversation_id"]
+            r_stop = client.post(f"/api/eval/conversations/{c1}/messages", json={"text": "STOP"})
+            assert len(r_stop.json()["messages"]) == 1
+            assert client.post(f"/api/eval/conversations/{c1}/messages", json={"text": "hello"}).json()["messages"] == []
+
+            # Second AWB sharing sandbox phone 9167021521 MUST still receive outreach and complete prepaid!
+            r2_start = client.post("/api/eval/conversations", json={"awb": "DLVSBX2", "tms_api_key": "k"}).json()
+            assert len(r2_start["messages"]) == 1
+            c2 = r2_start["conversation_id"]
+            client.post(f"/api/eval/conversations/{c2}/messages", json={"text": "Send UPI link"})
+            r2_done = client.post(f"/api/eval/conversations/{c2}/messages", json={"text": "Yes, correct"}).json()
+            assert any("DLVSBX2" in m["text"] for m in r2_done["messages"])
+
+
 def test_eval_endpoints_disabled_when_flag_false(db_session, monkeypatch):
     monkeypatch.setenv("ENABLE_EVAL_ENDPOINTS", "false")
     get_settings.cache_clear()

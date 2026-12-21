@@ -122,14 +122,19 @@ class ConversationOrchestrator:
         if lang not in (brand_cfg.supported_languages or ["en", "hi", "hinglish", "ta"]):
             lang = "en"
 
-        # Check persisted STOP / opt-out across customer or shipment
-        already_opted_out = bool(
+        # Check persisted STOP / opt-out (scoped per AWB in eval_mode so shared sandbox phones like 9167021521 don't bleed across independent eval cases)
+        awb_opted_out = bool(
             shipment.opted_out
-            or customer.opted_out
-            or db.query(OptOutRecord).filter(
-                (OptOutRecord.awb == awb) | (OptOutRecord.phone_hash == customer.phone_hash)
-            ).first()
+            or db.query(OptOutRecord).filter(OptOutRecord.awb == awb).first()
         )
+        if eval_mode:
+            already_opted_out = awb_opted_out
+        else:
+            already_opted_out = bool(
+                awb_opted_out
+                or customer.opted_out
+                or db.query(OptOutRecord).filter(OptOutRecord.phone_hash == customer.phone_hash).first()
+            )
 
         conv = Conversation(
             awb=awb,
@@ -191,14 +196,21 @@ class ConversationOrchestrator:
         today_ist = today_ist_override or current_ist_date()
 
         # Check persisted opt-out BEFORE storing or replying
-        is_opted_out = bool(
+        awb_opted_out = bool(
             conv.opted_out
             or (shipment and shipment.opted_out)
-            or (customer and customer.opted_out)
-            or db.query(OptOutRecord).filter(
-                (OptOutRecord.awb == conv.awb) | (OptOutRecord.phone_hash == (customer.phone_hash if customer else ""))
-            ).first()
+            or db.query(OptOutRecord).filter(OptOutRecord.awb == conv.awb).first()
         )
+        if conv.eval_mode:
+            is_opted_out = awb_opted_out
+        else:
+            is_opted_out = bool(
+                awb_opted_out
+                or (customer and customer.opted_out)
+                or db.query(OptOutRecord).filter(
+                    OptOutRecord.phone_hash == (customer.phone_hash if customer else "")
+                ).first()
+            )
         if is_opted_out:
             conv.opted_out = True
             conv.status = "opted_out"
@@ -724,7 +736,7 @@ class ConversationOrchestrator:
 
         if shipment:
             shipment.opted_out = True
-        if customer:
+        if customer and not conv.eval_mode:
             customer.opted_out = True
             customer.opted_out_at = datetime.now(timezone.utc)
 

@@ -73,7 +73,10 @@ def ingest_ndr_payload(
             address_landmark=addr.get("landmark"),
             address_city=addr.get("city") or "",
             address_pincode=addr.get("pincode") or "",
-            opted_out=bool((shipment_detail or {}).get("opted_out") or customer.opted_out),
+            opted_out=bool(
+                (shipment_detail or {}).get("opted_out")
+                or (False if source in ("eval", "sandbox") else customer.opted_out)
+            ),
             items_json=payload.get("items") or [],
         )
         if (shipment_detail or {}).get("next_attempt"):
