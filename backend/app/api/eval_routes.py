@@ -66,6 +66,7 @@ async def create_eval_conversation(
         ndr_id=ndr_event.ndr_id,
         reason_code=ndr_event.reason_code,
         eval_mode=True,
+        channel="eval_api",
         eval_tms_api_key=payload.tms_api_key,
     )
     return EvalCreateConversationResponse(

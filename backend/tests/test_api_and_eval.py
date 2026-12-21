@@ -20,7 +20,126 @@ def _test_client(db_session):
     return TestClient(app)
 
 
-def test_eval_endpoints_exact_contract_and_tms_writeback(db_session):
+def _login_ops(client: TestClient):
+    settings = get_settings()
+    resp = client.post("/api/auth/login", json={"email": settings.demo_ops_email, "password": settings.demo_ops_password})
+    assert resp.status_code == 200
+    return resp
+
+
+def test_public_health_and_unauthenticated_ops_routes_return_401(db_session):
+    get_settings.cache_clear()
+    with _test_client(db_session) as client:
+        # Public /health must work and expose zero PII
+        h = client.get("/health")
+        assert h.status_code == 200
+        h_json = h.json()
+        assert set(h_json.keys()) == {"status", "app", "eval_endpoints_enabled", "llm_mode", "tms_configured"}
+
+        # Every ops route must reject unauthenticated callers with 401
+        protected_gets = [
+            "/api/auth/me",
+            "/api/metrics",
+            "/api/ndrs",
+            "/api/conversations/fake-id",
+            "/api/brands",
+            "/api/pincodes/560038",
+            "/api/evaluation/summary",
+            "/api/audit/writes",
+            "/api/scheduler/status",
+        ]
+        for path in protected_gets:
+            r = client.get(path)
+            assert r.status_code == 401, f"{path} returned {r.status_code} instead of 401"
+
+        protected_posts = [
+            ("/api/conversations/start/DLV1", {}),
+            ("/api/conversations/fake-id/customer-reply", {"text": "hi"}),
+            ("/api/conversations/fake-id/takeover", {"operator_name": "x"}),
+            ("/api/conversations/fake-id/operator-message", {"operator_name": "x", "text": "hi"}),
+            ("/api/conversations/fake-id/resume", {"operator_name": "x"}),
+            ("/api/conversations/fake-id/reminder", {}),
+            ("/api/conversations/fake-id/voice-fallback", {}),
+            ("/api/tms/provision-sandbox", {}),
+            ("/api/tms/sync", {"max_pages": 1}),
+            ("/api/tms/sandbox-ndr", {"reason_code": "CUSTOMER_NOT_REACHABLE"}),
+        ]
+        for path, body in protected_posts:
+            r = client.post(path, json=body)
+            assert r.status_code == 401, f"POST {path} returned {r.status_code} instead of 401"
+
+        assert client.put("/api/brands/Wakefit", json={"tone": "warm", "supported_languages": ["en"], "allowed_actions": ["reattempt"]}).status_code == 401
+
+
+def test_session_cookie_flags_and_logout_revocation(db_session):
+    get_settings.cache_clear()
+    settings = get_settings()
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+
+    with TestClient(app, base_url="https://testserver") as client:
+        # Wrong password rejected
+        bad = client.post("/api/auth/login", json={"email": settings.demo_ops_email, "password": "wrong-password"})
+        assert bad.status_code == 401
+
+        # HTTPS request sets Secure, HttpOnly, SameSite=lax
+        good = client.post(
+            "/api/auth/login",
+            json={"email": settings.demo_ops_email, "password": settings.demo_ops_password},
+        )
+        assert good.status_code == 200
+        set_cookie = good.headers.get("set-cookie", "")
+        assert "HttpOnly" in set_cookie
+        assert "SameSite=lax" in set_cookie
+        assert "Secure" in set_cookie
+        assert "ndr_session=" in set_cookie
+
+        # Authenticated access works over HTTPS
+        assert client.get("/api/auth/me").status_code == 200
+        assert client.get("/api/metrics").status_code == 200
+        assert client.get("/api/ndrs").status_code == 200
+
+        # Logout revokes session server-side
+        saved_cookie = client.cookies.get("ndr_session")
+        assert client.post("/api/auth/logout").status_code == 200
+        assert client.get("/api/metrics").status_code == 401
+
+    # Replaying old cookie after logout on a fresh client also fails
+    with TestClient(app, base_url="https://testserver") as client2:
+        client2.cookies.set("ndr_session", saved_cookie)
+        assert client2.get("/api/metrics").status_code == 401
+
+
+def test_webhook_requires_shared_secret(db_session):
+    get_settings.cache_clear()
+    settings = get_settings()
+    payload = {
+        "ndr_id": "NDRWHSEC01",
+        "awb": "DLVWHSEC01",
+        "brand": "Snitch",
+        "reason_code": "CUSTOMER_REFUSED",
+        "customer": {"name": "Dev", "phone": "9812345678", "preferred_language": "ta"},
+        "address": {"line1": "5 Anna Nagar", "city": "Chennai", "pincode": "600020"},
+    }
+    with _test_client(db_session) as client:
+        assert client.post("/api/webhooks/tms", json=payload).status_code == 401
+        assert client.post("/api/webhooks/tms", json=payload, headers={"X-Webhook-Secret": "wrong"}).status_code == 401
+
+        ok = client.post(
+            "/api/webhooks/tms",
+            json=payload,
+            headers={"X-Webhook-Secret": settings.effective_webhook_secret},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["received"] is True
+
+        # Also works via ?secret= query param for TMS webhook URL registration
+        ok_qs = client.post(f"/api/webhooks/tms?secret={settings.effective_webhook_secret}", json=payload)
+        assert ok_qs.status_code == 200
+        assert ok_qs.json()["deduplicated"] is True
+
+
+def test_eval_endpoints_exact_contract_and_tms_writeback_publicly_accessible(db_session):
     get_settings.cache_clear()
     with respx.mock(assert_all_called=False) as mock:
         mock.get("https://d2fx6o52qv8n2b.cloudfront.net/v1/ndr").mock(
@@ -76,6 +195,7 @@ def test_eval_endpoints_exact_contract_and_tms_writeback(db_session):
         )
 
         with _test_client(db_session) as client:
+            # Must work WITHOUT operator login cookie
             r_start = client.post("/api/eval/conversations", json={"awb": "DLVEVAL99", "tms_api_key": "tms_eval_key"})
             assert r_start.status_code == 200
             body = r_start.json()
@@ -92,6 +212,15 @@ def test_eval_endpoints_exact_contract_and_tms_writeback(db_session):
             msgs2 = r_m2.json()["messages"]
             assert any("pay.dellivery.example/DLVEVAL99" in m["text"] for m in msgs2)
 
+            # Authenticated ops console verifies metrics count confirmed rescue & 0 external WhatsApp
+            _login_ops(client)
+            m = client.get("/api/metrics").json()
+            assert m["sandbox_environment"] is True
+            assert m["external_whatsapp_delivered"] == 0
+            assert m["simulated_outreach_sessions"] == 1
+            assert m["customer_replied_conversations"] == 1
+            assert m["rescued_shipments"] == 1
+
 
 def test_eval_endpoints_disabled_when_flag_false(db_session, monkeypatch):
     monkeypatch.setenv("ENABLE_EVAL_ENDPOINTS", "false")
@@ -105,12 +234,14 @@ def test_eval_endpoints_disabled_when_flag_false(db_session, monkeypatch):
         get_settings.cache_clear()
 
 
-def test_human_takeover_and_ops_console_endpoints(db_session):
+def test_human_takeover_and_honest_metrics_without_confirmed_tms_write(db_session):
     get_settings.cache_clear()
+    settings = get_settings()
     with _test_client(db_session) as client:
-        # Ingest via webhook
+        # Ingest via authenticated webhook
         r_wh = client.post(
             "/api/webhooks/tms",
+            headers={"X-Webhook-Secret": settings.effective_webhook_secret},
             json={
                 "ndr_id": "NDRWH01",
                 "awb": "DLVWH01",
@@ -123,22 +254,28 @@ def test_human_takeover_and_ops_console_endpoints(db_session):
         assert r_wh.status_code == 200
         cid = r_wh.json()["conversation_id"]
 
-        # Takeover pauses AI replies
-        assert client.post(f"/api/conversations/{cid}/takeover", json={"operator_name": "Fatima"}).status_code == 200
+        # Log in as operator
+        _login_ops(client)
+
+        # Before customer reply: contacted_customers == 0 (not inflated by greeting), simulated_outreach_sessions == 1
+        m0 = client.get("/api/metrics").json()
+        assert m0["simulated_outreach_sessions"] == 1
+        assert m0["contacted_customers"] == 0
+        assert m0["external_whatsapp_delivered"] == 0
+
+        # Takeover pauses AI replies and attributes authenticated operator
+        assert client.post(f"/api/conversations/{cid}/takeover", json={"operator_name": "spoofed"}).status_code == 200
         r_cust = client.post(f"/api/conversations/{cid}/customer-reply", json={"text": "I never ordered this"})
         assert r_cust.json()["messages"] == []
 
-        # Operator replies directly
         r_op = client.post(
             f"/api/conversations/{cid}/operator-message",
-            json={"operator_name": "Fatima", "text": "Hi Dev, Fatima from Ops here. Shall I cancel?"},
+            json={"operator_name": "spoofed", "text": "Hi Dev, Ops here. Shall I cancel?"},
         )
         assert r_op.status_code == 200
-
-        # Resume agent
-        assert client.post(f"/api/conversations/{cid}/resume", json={"operator_name": "Fatima"}).status_code == 200
+        assert client.post(f"/api/conversations/{cid}/resume", json={"operator_name": "spoofed"}).status_code == 200
 
         detail = client.get(f"/api/conversations/{cid}").json()
         assert detail["conversation"]["human_takeover"] is False
+        assert detail["operator_actions"][0]["operator_name"] == "Ritu Malhotra (Ops Lead)"
         assert len(detail["operator_actions"]) == 3
-        assert client.get("/api/metrics").json()["total_ndrs"] >= 1

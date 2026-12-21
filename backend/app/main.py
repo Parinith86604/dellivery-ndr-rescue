@@ -11,10 +11,10 @@ from fastapi.staticfiles import StaticFiles
 from .agent.orchestrator import ConversationOrchestrator
 from .api.auth_routes import router as auth_router
 from .api.eval_routes import router as eval_router
-from .api.ops_routes import router as ops_router
+from .api.ops_routes import router as ops_router, webhook_router
 from .brand_seed import ensure_default_brands
 from .config import get_settings
-from .database import Base, SessionLocal, engine
+from .database import Base, SessionLocal, engine, ensure_schema_migrations
 from .models import Conversation, NdrEvent
 from .safety.logging_filter import configure_safe_logging
 from .services.scheduler import start_scheduler, stop_scheduler
@@ -66,6 +66,7 @@ async def lifespan(_app: FastAPI):
     settings = get_settings()
     configure_safe_logging(settings.log_level)
     Base.metadata.create_all(bind=engine)
+    ensure_schema_migrations(engine)
     await _bootstrap_initial_data()
     start_scheduler()
     yield
@@ -76,10 +77,16 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
 
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    if settings.public_base_url:
+        origins.append(settings.public_base_url.rstrip("/"))
+    if not origins:
+        origins = ["http://localhost:5173", "http://127.0.0.1:8000"]
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
+        allow_origins=origins,
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -87,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(eval_router)
     app.include_router(ops_router)
+    app.include_router(webhook_router)
 
     @app.get("/health")
     def health():

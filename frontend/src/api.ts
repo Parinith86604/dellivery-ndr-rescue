@@ -2,8 +2,16 @@ import type { BrandConfigItem, ConversationDetail, DashboardMetrics, NdrListItem
 
 const BASE = import.meta.env.VITE_API_BASE_URL || "";
 
+export class UnauthorizedError extends Error {
+  constructor(message = "Authentication required") {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers || {}),
@@ -19,6 +27,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore
     }
+    if (res.status === 401) {
+      throw new UnauthorizedError(detail || "Authentication required");
+    }
     throw new Error(detail || `HTTP ${res.status}`);
   }
   return res.json();
@@ -26,6 +37,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; tms_configured: boolean; llm_mode: string }>("/health"),
+  me: () => request<{ authenticated: boolean; operator_name: string; role: string; email: string }>("/api/auth/me"),
+  login: (email: string, password: string) =>
+    request<{ authenticated: boolean; operator_name: string; role: string; email: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  logout: () => request<{ authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
   metrics: () => request<DashboardMetrics>("/api/metrics"),
   listNdrs: (params: Record<string, string>) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== ""));
@@ -86,9 +104,4 @@ export const api = {
     }),
   evalSummary: () => request<Record<string, unknown>>("/api/evaluation/summary"),
   recentWrites: () => request<Array<Record<string, unknown>>>("/api/audit/writes"),
-  login: (email: string, password: string) =>
-    request<{ authenticated: boolean; operator_name: string }>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    }),
 };

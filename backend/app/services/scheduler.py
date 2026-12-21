@@ -1,5 +1,5 @@
-import logging
 from datetime import datetime, timedelta, timezone
+import logging
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -13,22 +13,36 @@ from ..tms.ingestion import ingest_ndr_payload
 logger = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler()
 
+SCHEDULER_METRICS: dict[str, object] = {
+    "poll_runs": 0,
+    "last_poll_at": None,
+    "last_poll_ingested": 0,
+    "last_poll_error": None,
+    "reminder_runs": 0,
+    "last_reminder_at": None,
+    "last_reminders_sent": 0,
+}
 
-async def poll_tms_and_initiate_job() -> None:
+
+async def poll_tms_and_initiate_job() -> int:
     settings = get_settings()
+    SCHEDULER_METRICS["poll_runs"] = int(SCHEDULER_METRICS["poll_runs"]) + 1
+    SCHEDULER_METRICS["last_poll_at"] = datetime.now(timezone.utc).isoformat()
     if not settings.tms_api_key:
-        return
+        return 0
     client = TmsClient(api_key=settings.tms_api_key)
     orchestrator = ConversationOrchestrator()
     try:
         ndrs = await client.fetch_all_ndrs(status="open", per_page=50, max_pages=10)
     except Exception as exc:
+        SCHEDULER_METRICS["last_poll_error"] = type(exc).__name__
         logger.warning("Scheduled TMS poll failed: %s", type(exc).__name__)
-        return
+        return 0
 
+    SCHEDULER_METRICS["last_poll_error"] = None
     db = SessionLocal()
+    created_count = 0
     try:
-        created_count = 0
         for item in ndrs:
             ndr, is_new = ingest_ndr_payload(db, item, source="poll")
             if is_new:
@@ -41,10 +55,12 @@ async def poll_tms_and_initiate_job() -> None:
                         ndr_id=ndr.ndr_id,
                         reason_code=ndr.reason_code,
                     )
+        SCHEDULER_METRICS["last_poll_ingested"] = created_count
         if created_count:
             logger.info("Scheduled TMS poll ingested %d new NDR events", created_count)
     finally:
         db.close()
+    return created_count
 
 
 def check_no_reply_reminders_job() -> int:
@@ -54,6 +70,9 @@ def check_no_reply_reminders_job() -> int:
     esc_cutoff = now - timedelta(seconds=settings.no_reply_escalation_seconds)
     orchestrator = ConversationOrchestrator()
     processed = 0
+
+    SCHEDULER_METRICS["reminder_runs"] = int(SCHEDULER_METRICS["reminder_runs"]) + 1
+    SCHEDULER_METRICS["last_reminder_at"] = now.isoformat()
 
     db = SessionLocal()
     try:
@@ -83,6 +102,7 @@ def check_no_reply_reminders_job() -> int:
                     processed += 1
     finally:
         db.close()
+    SCHEDULER_METRICS["last_reminders_sent"] = processed
     return processed
 
 
@@ -93,14 +113,14 @@ def start_scheduler() -> None:
     scheduler.add_job(
         poll_tms_and_initiate_job,
         "interval",
-        seconds=max(30, settings.tms_poll_interval_seconds),
+        seconds=max(10, settings.tms_poll_interval_seconds),
         id="tms_poll_job",
         replace_existing=True,
     )
     scheduler.add_job(
         check_no_reply_reminders_job,
         "interval",
-        seconds=30,
+        seconds=15,
         id="no_reply_reminder_job",
         replace_existing=True,
     )

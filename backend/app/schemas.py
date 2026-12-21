@@ -59,7 +59,11 @@ class LoginRequest(BaseModel):
 
 
 class DashboardMetrics(BaseModel):
+    sandbox_environment: bool
     total_ndrs: int
+    simulated_outreach_sessions: int
+    external_whatsapp_delivered: int
+    customer_replied_conversations: int
     contacted_customers: int
     resolved_conversations: int
     rescued_shipments: int

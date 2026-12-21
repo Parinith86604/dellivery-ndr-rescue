@@ -119,6 +119,7 @@ class Conversation(Base):
     reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     opted_out: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     eval_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), default="web_simulator", nullable=False)
     eval_tms_api_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     llm_mode: Mapped[str] = mapped_column(String(24), default="deterministic", nullable=False)
     llm_tokens_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -241,4 +242,15 @@ class HumanOperatorAction(Base):
     operator_name: Mapped[str] = mapped_column(String(120), nullable=False)
     action_type: Mapped[str] = mapped_column(String(32), nullable=False)
     detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class OperatorSession(Base):
+    __tablename__ = "operator_sessions"
+
+    session_token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    operator_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    email: Mapped[str] = mapped_column(String(160), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="ops_lead", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

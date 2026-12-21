@@ -108,6 +108,7 @@ class ConversationOrchestrator:
         eval_mode: bool = False,
         eval_tms_api_key: str | None = None,
         language_override: str | None = None,
+        channel: str | None = None,
     ) -> tuple[Conversation, list[Message]]:
         shipment = db.get(Shipment, awb)
         if shipment is None:
@@ -142,6 +143,7 @@ class ConversationOrchestrator:
             collected_data={},
             opted_out=already_opted_out,
             eval_mode=eval_mode,
+            channel=channel or ("eval_api" if eval_mode else "web_simulator"),
             eval_tms_api_key=eval_tms_api_key,
             llm_mode="llm" if self.llm.active else "deterministic",
         )
@@ -215,19 +217,39 @@ class ConversationOrchestrator:
             today_ist=today_ist,
         )
 
-        # Optional LLM fallback ONLY when deterministic NLU is unclear & LLM is configured (PII-redacted!)
-        if nlu.intent == "unclear" and self.llm.active and customer is not None:
+        # Optional LLM fallback when deterministic NLU is unclear OR reattempt entities are incomplete
+        needs_llm = (
+            nlu.intent == "unclear"
+            or (nlu.intent == "reattempt" and (nlu.reattempt.day_offset is None or nlu.reattempt.slot is None))
+        )
+        if needs_llm and self.llm.active and customer is not None:
             llm_res = await self.llm.classify_intent_safe(
                 customer_text=text,
                 customer_name=customer.name,
                 awb=conv.awb,
                 reason_code=conv.reason_code,
+                current_state=conv.state,
             )
             if llm_res.get("used_llm"):
+                conv.llm_mode = "llm"
                 conv.llm_tokens_used += int(llm_res.get("tokens") or 0)
                 conv.estimated_cost_inr = round(conv.estimated_cost_inr + float(llm_res.get("cost_inr") or 0.0), 4)
-                if llm_res.get("intent") in ("opt_out", "abuse", "discount_refund", "off_topic", "rto", "prepaid"):
-                    nlu.intent = llm_res["intent"]
+                if llm_res.get("language") in ("en", "hi", "hinglish", "ta"):
+                    nlu.language = llm_res["language"]
+                cand_intent = llm_res.get("intent")
+                if cand_intent and cand_intent != "unclear":
+                    if cand_intent == "confirm" and conv.state != "awaiting_confirmation":
+                        pass
+                    else:
+                        nlu.intent = cand_intent
+                if llm_res.get("day_offset") is not None:
+                    off = llm_res["day_offset"]
+                    nlu.reattempt.day_offset = off
+                    nlu.reattempt.target_date = today_ist + timedelta(days=off)
+                    nlu.reattempt.out_of_range = off < 0 or off > 3
+                    nlu.reattempt.is_sunday = nlu.reattempt.target_date.weekday() == 6
+                if llm_res.get("slot") in ("morning", "afternoon", "evening"):
+                    nlu.reattempt.slot = llm_res["slot"]
 
         # Update conversation language to match customer's actual reply language
         if nlu.language in ("en", "hi", "hinglish", "ta"):

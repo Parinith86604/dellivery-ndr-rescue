@@ -45,6 +45,7 @@ Implemented in [`backend/app/models.py`](file:///D:/Dellivery-NDR-Rescue/backend
 11. **`reminder_jobs`**: `conversation_id` (`UNIQUE` enforces at most 1 reminder per conversation at DB level), `status`, `sent_at`.
 12. **`opt_out_records`**: `awb` (`UNIQUE`), `phone_hash` (indexed), `tms_synced`, persists `STOP` across server restarts.
 13. **`human_operator_actions`**: Audit trail for `takeover`, `operator_message`, `resume_agent`.
+14. **`operator_sessions`**: `session_token_hash` (PK SHA-256 HMAC), `operator_name`, `email`, `role`, `expires_at` — durable server-side sessions backed by `HttpOnly; SameSite=Lax; Secure` cookies (`ndr_session`).
 
 ---
 

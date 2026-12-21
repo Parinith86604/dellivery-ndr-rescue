@@ -25,6 +25,7 @@ from ..models import (
     ShipmentTimeline,
     TmsWriteOperation,
 )
+from ..safety.auth import OperatorContext, require_operator, verify_webhook_secret
 from ..schemas import (
     BrandConfigUpdate,
     CreateSandboxNdrRequest,
@@ -33,11 +34,13 @@ from ..schemas import (
     OperatorActionRequest,
     TmsSyncRequest,
 )
+from ..services.scheduler import SCHEDULER_METRICS, scheduler
 from ..tms.client import TmsApiError, TmsClient
 from ..tms.ingestion import ingest_ndr_payload
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api", tags=["ops"])
+router = APIRouter(prefix="/api", tags=["ops"], dependencies=[Depends(require_operator)])
+webhook_router = APIRouter(prefix="/api", tags=["webhooks"], dependencies=[Depends(verify_webhook_secret)])
 
 # Runtime override for demo sandbox provisioning without restarting server
 _RUNTIME_TMS_KEY: str | None = None
@@ -51,18 +54,60 @@ def _active_tms_key() -> str:
 def get_dashboard_metrics(db: Session = Depends(get_db)):
     total_ndrs = db.query(func.count(NdrEvent.id)).scalar() or 0
     convs = db.query(Conversation).all()
-    contacted = len(convs)
-    resolved = sum(1 for c in convs if c.status == "resolved")
-    rescued = sum(1 for c in convs if c.outcome_action in ("reattempt", "address_update", "prepaid"))
-    rto_confirmed = sum(1 for c in convs if c.outcome_action == "rto")
+    simulated_sessions = len(convs)
+
+    # Distinguish actual external WhatsApp delivery from simulated web/eval chat activity
+    external_whatsapp_delivered = sum(1 for c in convs if getattr(c, "channel", "web_simulator") == "whatsapp_external")
+    customer_replied = sum(1 for c in convs if c.last_customer_reply_at is not None)
+
+    # Only count rescues & resolutions when the matching TMS write operation is confirmed succeeded/reconciled
+    confirmed_writes = (
+        db.query(TmsWriteOperation)
+        .filter(TmsWriteOperation.status.in_(["succeeded", "reconciled"]))
+        .all()
+    )
+    confirmed_by_conv: dict[str, set[str]] = {}
+    confirmed_by_awb: dict[str, set[str]] = {}
+    for w in confirmed_writes:
+        if w.conversation_id:
+            confirmed_by_conv.setdefault(w.conversation_id, set()).add(w.action_type)
+        confirmed_by_awb.setdefault(w.awb, set()).add(w.action_type)
+
+    action_to_write = {
+        "reattempt": "reattempt",
+        "address_update": "address",
+        "prepaid": "payment-mode",
+        "rto": "rto",
+        "opt_out": "opt-out",
+    }
+
+    def _is_tms_confirmed(conv: Conversation, outcome: str | None) -> bool:
+        expected_write = action_to_write.get(outcome or "")
+        if not expected_write:
+            return False
+        conv_writes = confirmed_by_conv.get(conv.id, set()) | confirmed_by_awb.get(conv.awb, set())
+        return expected_write in conv_writes
+
+    rescued = sum(
+        1
+        for c in convs
+        if c.outcome_action in ("reattempt", "address_update", "prepaid") and _is_tms_confirmed(c, c.outcome_action)
+    )
+    rto_confirmed = sum(
+        1 for c in convs if c.outcome_action == "rto" and _is_tms_confirmed(c, "rto")
+    )
+    resolved_convs = [
+        c for c in convs if c.status == "resolved" and _is_tms_confirmed(c, c.outcome_action)
+    ]
+    resolved = len(resolved_convs)
     opted_out = sum(1 for c in convs if c.opted_out or c.status == "opted_out")
     pending_human = sum(1 for c in convs if c.needs_human or c.status == "handed_to_ops")
 
-    # Rescue % over contacted conversations (or 0 if none)
-    rescue_pct = round((rescued / contacted) * 100.0, 2) if contacted else 0.0
+    # Rescue % computed over customer-engaged conversations (not unengaged seeded rows)
+    rescue_pct = round((rescued / customer_replied) * 100.0, 2) if customer_replied else 0.0
 
     durations_min: list[float] = []
-    for c in convs:
+    for c in resolved_convs:
         if c.resolved_at and c.started_at:
             s = c.started_at if c.started_at.tzinfo else c.started_at.replace(tzinfo=timezone.utc)
             r = c.resolved_at if c.resolved_at.tzinfo else c.resolved_at.replace(tzinfo=timezone.utc)
@@ -88,17 +133,21 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
         by_lang[c.language] = by_lang.get(c.language, 0) + 1
         b = brand_stats.setdefault(c.brand, {"brand": c.brand, "total": 0, "rescued": 0, "rto": 0, "pending_human": 0})
         b["total"] += 1
-        if c.outcome_action in ("reattempt", "address_update", "prepaid"):
+        if c.outcome_action in ("reattempt", "address_update", "prepaid") and _is_tms_confirmed(c, c.outcome_action):
             b["rescued"] += 1
-        if c.outcome_action == "rto":
+        if c.outcome_action == "rto" and _is_tms_confirmed(c, "rto"):
             b["rto"] += 1
         if c.needs_human:
             b["pending_human"] += 1
 
     settings = get_settings()
     return DashboardMetrics(
+        sandbox_environment=True,
         total_ndrs=total_ndrs,
-        contacted_customers=contacted,
+        simulated_outreach_sessions=simulated_sessions,
+        external_whatsapp_delivered=external_whatsapp_delivered,
+        customer_replied_conversations=customer_replied,
+        contacted_customers=customer_replied,
         resolved_conversations=resolved,
         rescued_shipments=rescued,
         rto_confirmed=rto_confirmed,
@@ -374,18 +423,24 @@ async def simulate_customer_reply(
 
 
 @router.post("/conversations/{conversation_id}/takeover")
-def operator_takeover(conversation_id: str, payload: OperatorActionRequest, db: Session = Depends(get_db)):
+def operator_takeover(
+    conversation_id: str,
+    payload: OperatorActionRequest,
+    db: Session = Depends(get_db),
+    current_op: OperatorContext = Depends(require_operator),
+):
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    actor = current_op.operator_name
     conv.human_takeover = True
-    conv.taken_over_by = payload.operator_name
+    conv.taken_over_by = actor
     conv.needs_human = False
     db.add(
         HumanOperatorAction(
             conversation_id=conv.id,
             awb=conv.awb,
-            operator_name=payload.operator_name,
+            operator_name=actor,
             action_type="takeover",
             detail="Human operator took over conversation; automated AI paused",
         )
@@ -395,7 +450,7 @@ def operator_takeover(conversation_id: str, payload: OperatorActionRequest, db: 
             awb=conv.awb,
             source="ops",
             event_type="HUMAN_TAKEOVER",
-            detail=f"Taken over by {payload.operator_name}",
+            detail=f"Taken over by {actor}",
         )
     )
     db.commit()
@@ -403,7 +458,12 @@ def operator_takeover(conversation_id: str, payload: OperatorActionRequest, db: 
 
 
 @router.post("/conversations/{conversation_id}/operator-message")
-def operator_send_message(conversation_id: str, payload: OperatorActionRequest, db: Session = Depends(get_db)):
+def operator_send_message(
+    conversation_id: str,
+    payload: OperatorActionRequest,
+    db: Session = Depends(get_db),
+    current_op: OperatorContext = Depends(require_operator),
+):
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -412,8 +472,9 @@ def operator_send_message(conversation_id: str, payload: OperatorActionRequest, 
     if not payload.text or not payload.text.strip():
         raise HTTPException(status_code=400, detail="Message text is required")
 
+    actor = current_op.operator_name
     conv.human_takeover = True
-    conv.taken_over_by = payload.operator_name
+    conv.taken_over_by = actor
     msg = Message(
         conversation_id=conv.id,
         sender="operator",
@@ -426,7 +487,7 @@ def operator_send_message(conversation_id: str, payload: OperatorActionRequest, 
         HumanOperatorAction(
             conversation_id=conv.id,
             awb=conv.awb,
-            operator_name=payload.operator_name,
+            operator_name=actor,
             action_type="operator_message",
             detail=payload.text.strip()[:200],
         )
@@ -436,7 +497,7 @@ def operator_send_message(conversation_id: str, payload: OperatorActionRequest, 
             awb=conv.awb,
             source="ops",
             event_type="OPERATOR_MESSAGE_SENT",
-            detail=f"Operator {payload.operator_name} sent message",
+            detail=f"Operator {actor} sent message",
         )
     )
     db.commit()
@@ -445,16 +506,22 @@ def operator_send_message(conversation_id: str, payload: OperatorActionRequest, 
 
 
 @router.post("/conversations/{conversation_id}/resume")
-def operator_resume_agent(conversation_id: str, payload: OperatorActionRequest, db: Session = Depends(get_db)):
+def operator_resume_agent(
+    conversation_id: str,
+    payload: OperatorActionRequest,
+    db: Session = Depends(get_db),
+    current_op: OperatorContext = Depends(require_operator),
+):
     conv = db.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    actor = current_op.operator_name
     conv.human_takeover = False
     db.add(
         HumanOperatorAction(
             conversation_id=conv.id,
             awb=conv.awb,
-            operator_name=payload.operator_name,
+            operator_name=actor,
             action_type="resume_agent",
             detail="Resumed automated AI agent",
         )
@@ -464,7 +531,7 @@ def operator_resume_agent(conversation_id: str, payload: OperatorActionRequest, 
             awb=conv.awb,
             source="ops",
             event_type="AGENT_RESUMED",
-            detail=f"Automation resumed by {payload.operator_name}",
+            detail=f"Automation resumed by {actor}",
         )
     )
     db.commit()
@@ -622,7 +689,7 @@ async def create_and_ingest_sandbox_ndr(payload: CreateSandboxNdrRequest, db: Se
     return {"awb": ndr.awb, "ndr_id": ndr.ndr_id, "conversation_id": conv.id}
 
 
-@router.post("/webhooks/tms")
+@webhook_router.post("/webhooks/tms")
 def receive_tms_webhook(payload: dict[str, Any], db: Session = Depends(get_db)):
     event_data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     if not event_data.get("awb"):
@@ -633,6 +700,14 @@ def receive_tms_webhook(payload: dict[str, Any], db: Session = Depends(get_db)):
         orchestrator = ConversationOrchestrator()
         conv, _ = orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
     return {"received": True, "ndr_id": ndr.ndr_id, "deduplicated": not is_new, "conversation_id": conv.id}
+
+
+@router.get("/scheduler/status")
+def get_scheduler_status():
+    return {
+        "running": bool(scheduler.running),
+        **SCHEDULER_METRICS,
+    }
 
 
 @router.get("/evaluation/summary")

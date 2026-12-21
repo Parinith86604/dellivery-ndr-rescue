@@ -1,16 +1,17 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import {
   BarChart3,
   Bot,
   CloudCog,
-  LogIn,
+  Lock,
+  LogOut,
   MessageSquareText,
   Plus,
   RefreshCw,
   ShieldCheck,
   Sliders,
 } from "lucide-react";
-import { api } from "./api";
+import { api, UnauthorizedError } from "./api";
 import { BrandConfigPanel } from "./components/BrandConfigPanel";
 import { ConversationWorkspace } from "./components/ConversationWorkspace";
 import { EvalAndSafetyPanel } from "./components/EvalAndSafetyPanel";
@@ -18,23 +19,25 @@ import { MetricsOverview } from "./components/MetricsOverview";
 import type { DashboardMetrics } from "./types";
 
 type Tab = "workspace" | "dashboard" | "brands" | "eval";
+type AuthState = "checking" | "unauthenticated" | "authenticated";
 
 export function App() {
+  const [authState, setAuthState] = useState<AuthState>("checking");
+  const [operatorName, setOperatorName] = useState("");
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPass, setLoginPass] = useState("");
+  const [loginErr, setLoginErr] = useState<string | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+
   const [tab, setTab] = useState<Tab>("workspace");
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [health, setHealth] = useState<{ status: string; tms_configured: boolean; llm_mode: string } | null>(null);
-  const [operatorName, setOperatorName] = useState("Ritu Malhotra (Ops Lead)");
   const [tmsConnected, setTmsConnected] = useState(false);
 
   const [showNewNdr, setShowNewNdr] = useState(false);
   const [newReason, setNewReason] = useState("CUSTOMER_NOT_REACHABLE");
   const [newLang, setNewLang] = useState("hinglish");
   const [newName, setNewName] = useState("Aarav Mehta");
-
-  const [showLogin, setShowLogin] = useState(false);
-  const [loginEmail, setLoginEmail] = useState("ops@dellivery.in");
-  const [loginPass, setLoginPass] = useState("dellivery-ops-2026");
-  const [loginErr, setLoginErr] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,13 +50,69 @@ export function App() {
       setTmsConnected((prev) => prev || h.tms_configured);
       setMetrics(m);
     } catch (e) {
-      setToast(`API unreachable: ${String(e)}`);
+      if (e instanceof UnauthorizedError) {
+        setAuthState("unauthenticated");
+        setOperatorName("");
+      } else {
+        setToast(`API unreachable: ${String(e)}`);
+      }
     }
   };
 
   useEffect(() => {
-    loadTop();
+    let active = true;
+    (async () => {
+      try {
+        const [h, me] = await Promise.all([api.health(), api.me()]);
+        if (!active) return;
+        setHealth(h);
+        setTmsConnected(h.tms_configured);
+        setOperatorName(me.operator_name);
+        setAuthState("authenticated");
+        const m = await api.metrics();
+        if (active) setMetrics(m);
+      } catch (e) {
+        if (!active) return;
+        if (e instanceof UnauthorizedError) {
+          setAuthState("unauthenticated");
+        } else {
+          setAuthState("unauthenticated");
+          setToast(`Unable to reach backend: ${String(e)}`);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const handleLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoginErr(null);
+    setLoginBusy(true);
+    try {
+      const res = await api.login(loginEmail.trim(), loginPass);
+      setOperatorName(res.operator_name);
+      setLoginPass("");
+      setAuthState("authenticated");
+      await loadTop();
+    } catch (err) {
+      setLoginErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } finally {
+      setAuthState("unauthenticated");
+      setOperatorName("");
+      setMetrics(null);
+      setToast(null);
+    }
+  };
 
   const handleProvisionSandbox = async () => {
     setBusy(true);
@@ -102,17 +161,80 @@ export function App() {
     }
   };
 
-  const handleLogin = async () => {
-    setLoginErr(null);
-    try {
-      const res = await api.login(loginEmail, loginPass);
-      setOperatorName(res.operator_name);
-      setShowLogin(false);
-      setToast(`Signed in as ${res.operator_name}`);
-    } catch (e) {
-      setLoginErr(String(e));
-    }
-  };
+  if (authState === "checking") {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
+        Verifying operator session...
+      </div>
+    );
+  }
+
+  if (authState === "unauthenticated") {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center">
+              <Lock className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-white">Dellivery NDR Rescue</h1>
+              <p className="text-xs text-slate-400">Operations Console · Operator Sign-In Required</p>
+            </div>
+          </div>
+
+          {toast && (
+            <div className="rounded-lg bg-amber-950/60 border border-amber-800 px-3 py-2 text-xs text-amber-200">
+              {toast}
+            </div>
+          )}
+          {loginErr && (
+            <div className="rounded-lg bg-rose-950/70 border border-rose-800 px-3 py-2 text-xs text-rose-200">
+              {loginErr}
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="space-y-3 text-xs">
+            <div>
+              <label className="block text-slate-400 mb-1">Operator Email</label>
+              <input
+                type="email"
+                required
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="Enter operator email"
+                autoComplete="username"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={loginPass}
+                onChange={(e) => setLoginPass(e.target.value)}
+                placeholder="Enter operator password"
+                autoComplete="current-password"
+                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loginBusy}
+              className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+            >
+              {loginBusy ? "Signing In..." : "Sign In to Ops Console"}
+            </button>
+          </form>
+
+          <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-400 leading-relaxed">
+            Authenticated via HttpOnly session cookie. Reviewers can find demo operator credentials in the repository <code>README.md</code>. Public evaluation endpoints remain active at <code>/api/eval/*</code>.
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -130,13 +252,14 @@ export function App() {
                   {health?.llm_mode === "llm" ? "LLM + GUARDRAILS" : "DETERMINISTIC NLU"}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">Multilingual WhatsApp Recovery · Idempotent TMS Sync</p>
+              <p className="text-[11px] text-slate-400">Multilingual Sandbox Recovery · Idempotent TMS Sync</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {!tmsConnected ? (
               <button
+                type="button"
                 onClick={handleProvisionSandbox}
                 disabled={busy}
                 className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white flex items-center gap-1.5"
@@ -146,6 +269,7 @@ export function App() {
             ) : (
               <>
                 <button
+                  type="button"
                   onClick={handleSyncTms}
                   disabled={busy}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
@@ -153,6 +277,7 @@ export function App() {
                   <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} /> Sync TMS
                 </button>
                 <button
+                  type="button"
                   onClick={() => setShowNewNdr(true)}
                   disabled={busy}
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white flex items-center gap-1.5"
@@ -162,11 +287,15 @@ export function App() {
               </>
             )}
 
+            <span className="px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700 text-xs text-slate-200">
+              {operatorName}
+            </span>
             <button
-              onClick={() => setShowLogin(true)}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
+              type="button"
+              onClick={handleLogout}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 border border-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
             >
-              <LogIn className="w-3.5 h-3.5 text-amber-400" /> {operatorName}
+              <LogOut className="w-3.5 h-3.5 text-rose-400" /> Sign Out
             </button>
           </div>
         </div>
@@ -183,6 +312,7 @@ export function App() {
             const active = tab === t.id;
             return (
               <button
+                type="button"
                 key={t.id}
                 onClick={() => setTab(t.id)}
                 className={`px-3.5 py-2.5 text-xs font-medium flex items-center gap-1.5 border-b-2 transition-colors ${
@@ -202,7 +332,7 @@ export function App() {
         {toast && (
           <div className="rounded-xl bg-slate-900 border border-sky-700/60 px-4 py-2.5 text-xs text-sky-200 flex items-center justify-between">
             <span>{toast}</span>
-            <button onClick={() => setToast(null)} className="text-slate-400 hover:text-white ml-4">
+            <button type="button" onClick={() => setToast(null)} className="text-slate-400 hover:text-white ml-4">
               Close
             </button>
           </div>
@@ -263,47 +393,16 @@ export function App() {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button onClick={() => setShowNewNdr(false)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300">
+              <button type="button" onClick={() => setShowNewNdr(false)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300">
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleCreateSandboxNdr}
                 disabled={busy}
                 className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
               >
                 {busy ? "Creating..." : "Create & Start Chat"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Operator Sign-In */}
-      {showLogin && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-3">
-            <h2 className="text-sm font-bold text-white">Ops Console Operator Sign-In</h2>
-            <p className="text-[11px] text-slate-400">Demo credentials pre-filled for verification.</p>
-            {loginErr && <div className="text-xs text-rose-400">{loginErr}</div>}
-            <input
-              value={loginEmail}
-              onChange={(e) => setLoginEmail(e.target.value)}
-              placeholder="Email"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
-            />
-            <input
-              type="password"
-              value={loginPass}
-              onChange={(e) => setLoginPass(e.target.value)}
-              placeholder="Password"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
-            />
-            <div className="flex justify-end gap-2 pt-1">
-              <button onClick={() => setShowLogin(false)} className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300">
-                Cancel
-              </button>
-              <button onClick={handleLogin} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-xs font-medium text-white">
-                Sign In
               </button>
             </div>
           </div>

@@ -23,9 +23,15 @@ Dellivery NDR Rescue ingests failed COD delivery events from the Dellivery TMS A
   - Phone numbers stored only as SHA-256 hash + masked (`91******21`).
   - PII redaction filter applied across application logs and external LLM prompts.
   - Outbound policy guardrail prevents false promises of refunds, discounts, or fee waivers.
+- **Ops Console Authentication (`backend/app/safety/auth.py`, `auth_routes.py`)**:
+  - Server-side database sessions (`operator_sessions` table storing SHA-256 token hashes) issued via `HttpOnly`, `SameSite=Lax`, `Secure` (on HTTPS/production) cookies (`ndr_session`).
+  - All operations routes (`/api/metrics`, `/api/ndrs`, `/api/conversations/*`, `/api/brands*`, `/api/pincodes/*`, `/api/tms/*`, `/api/audit/*`, `/api/evaluation/summary`, `/api/scheduler/status`) require authenticated sessions (`HTTP 401` when unauthenticated).
+  - TMS webhooks (`POST /api/webhooks/tms`) enforce constant-time shared-secret verification (`X-Webhook-Secret`, `Authorization: Bearer`, or `?secret=`).
+  - Public endpoints are strictly `GET /health` (zero PII) and `POST /api/eval/conversations*` (when `ENABLE_EVAL_ENDPOINTS=true`). No credentials or passwords are embedded in frontend source code.
 - **Operations Console & WhatsApp Simulator (`frontend/`)**:
-  - Real-time DB metrics (rescued %, median/avg resolution time, pending human intervention, ₹ cost/rescued shipment).
-  - Live filterable NDR queue, authentic WhatsApp chat simulator, human takeover / operator reply / resume agent with audit log, TMS write & idempotency inspector, shipment timeline, per-brand configuration (`G2`), live TMS pincode check, and outbound voice script fallback (Bonus).
+  - Protected behind an operator login screen with zero embedded passwords in client bundles.
+  - Honest sandbox metrics distinguishing `external_whatsapp_delivered` (`0` without external BSP) from `simulated_outreach_sessions`, `customer_replied_conversations`, and `rescued_shipments` strictly verified against confirmed TMS writes (`succeeded` or `reconciled`).
+  - Live filterable NDR queue, authentic WhatsApp chat simulator, human takeover / operator messaging / AI resume with authenticated audit trail, TMS write & idempotency inspector, shipment timeline, per-brand configuration (`G2`), live TMS pincode check, and outbound voice script fallback (Bonus).
 - **300-Case Evaluation Harness (`evaluation/`)**:
   - Offline benchmark across all 300 `sample_conversations.jsonl` cases (accuracy by language, action, and INR cost).
 
@@ -101,6 +107,7 @@ Open `http://localhost:8000` in your browser.
 | `DATABASE_URL` | `sqlite:///./data/ndr_rescue.db` | PostgreSQL (`postgresql+psycopg://...`) or SQLite URL |
 | `TMS_BASE_URL` | `https://d2fx6o52qv8n2b.cloudfront.net` | Dellivery TMS base URL |
 | `TMS_API_KEY` | *(empty)* | Bearer token from `POST /v1/sandbox/tenants` |
+| `TMS_WEBHOOK_SECRET` | *(derived from `SECRET_KEY` if unset)* | Shared secret required on `POST /api/webhooks/tms` |
 | `TMS_RATE_LIMIT_PER_MIN` | `26` | Global per-key cap below TMS 30 rpm limit |
 | `TMS_POLL_INTERVAL_SECONDS` | `120` | Background polling interval |
 | `REMINDER_DELAY_SECONDS` | `900` | Delay before sending the single no-reply reminder |
@@ -114,7 +121,7 @@ Open `http://localhost:8000` in your browser.
 
 ## Demo Login
 
-The Ops Console opens directly into the demo workspace (`Ritu Malhotra (Ops Lead)`) for frictionless verification in incognito sessions, and also supports explicit operator sign-in via the top-right badge (`POST /api/auth/login`):
+The Operations Console enforces session-cookie authentication (`POST /api/auth/login`) and starts on a dedicated sign-in screen. Reviewers and judges can sign in using the default server demo credentials (configured via `DEMO_OPS_EMAIL` / `DEMO_OPS_PASSWORD`, never embedded in frontend code):
 - **Email:** `ops@dellivery.in`
 - **Password:** `dellivery-ops-2026`
 
@@ -141,7 +148,7 @@ The Ops Console opens directly into the demo workspace (`Ritu Malhotra (Ops Lead
 ```powershell
 .\.venv\Scripts\pytest -v backend\tests
 ```
-Covers TMS pagination, per-key rate limiting, `Retry-After` 429 handling, HTTP 500 backoff, lost-write response timeline reconciliation, persistent `Idempotency-Key` reuse, duplicate NDR dedup, duplicate reschedule prevention, IST Sunday & out-of-range rejection, pincode validation, customer confirmations, STOP persistence, single no-reply reminder, abuse/off-topic handling, Tamil/Hindi scripts, PII redaction, outbound policy guardrails, human takeover, and `/api/eval/*` contracts.
+**23 / 23 tests passing**, covering authentication & unauthenticated `401` enforcement, `HttpOnly`/`Secure`/`SameSite=lax` cookie flags, server-side logout revocation, webhook shared-secret verification, TMS pagination, per-key rate limiting, `Retry-After` `429` handling, `5xx` backoff, lost-write response timeline reconciliation, persistent `Idempotency-Key` reuse, duplicate NDR dedup, duplicate reschedule prevention, IST Sunday & out-of-range rejection, pincode validation, customer confirmations, STOP persistence, single no-reply reminder, abuse/off-topic handling, Tamil/Hindi/unseen multilingual phrasing, PII-redacted optional LLM fallback, background scheduler execution, restart persistence, human takeover, honest metrics, and public `/api/eval/*` contracts.
 
 ### 300-Conversation Evaluation Harness
 ```powershell
@@ -154,11 +161,12 @@ Covers TMS pagination, per-key rate limiting, `Retry-After` 429 handling, HTTP 5
 
 ---
 
-## Deployment
+## Deployment & Availability Notes
 
 - **Live Application URL:** https://dellivery-ndr-rescue-mf6u.onrender.com
 - **GitHub Repository:** https://github.com/Parinith86604/dellivery-ndr-rescue
-- **Hosting Architecture:** Docker Web Service on Render (Singapore) + Persistent Neon PostgreSQL (`ap-southeast-1`)
+- **Hosting Architecture:** Docker Web Service on Render (Free tier `$0/mo`, Singapore) + Persistent Neon PostgreSQL (`$0/mo`, `ap-southeast-1`, no 30-day expiry).
+- **Always-On Note:** Render's Free tier spins down after 15 minutes of inactivity (~30–50s cold start, during which background polling/reminders pause). Upgrading the web service instance to Render **Starter (`$7/month`, 512 MB RAM / 0.5 CPU)** keeps the container and APScheduler running 24/7 with zero cold starts.
 
 ---
 

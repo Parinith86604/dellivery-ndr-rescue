@@ -1,5 +1,9 @@
 export interface DashboardMetrics {
+  sandbox_environment: boolean;
   total_ndrs: number;
+  simulated_outreach_sessions: number;
+  external_whatsapp_delivered: number;
+  customer_replied_conversations: number;
   contacted_customers: number;
   resolved_conversations: number;
   rescued_shipments: number;

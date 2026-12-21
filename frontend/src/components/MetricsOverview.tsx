@@ -18,23 +18,30 @@ export function MetricsOverview({ metrics }: Props) {
 
   const cards = [
     {
-      label: "Total NDR Events",
+      label: "Total Sandbox NDRs",
       value: metrics.total_ndrs.toLocaleString(),
-      sub: `${metrics.contacted_customers} contacted`,
+      sub: `${metrics.simulated_outreach_sessions} simulated sessions · ${metrics.customer_replied_conversations} replied`,
       icon: Activity,
       tone: "text-sky-400",
     },
     {
-      label: "Rescued Shipments",
+      label: "External WhatsApp Sent",
+      value: metrics.external_whatsapp_delivered.toLocaleString(),
+      sub: "No WhatsApp BSP connected (web/eval simulator only)",
+      icon: Users,
+      tone: "text-slate-400",
+    },
+    {
+      label: "TMS-Confirmed Rescues",
       value: metrics.rescued_shipments.toLocaleString(),
-      sub: `${metrics.rescue_percentage}% rescue rate`,
+      sub: `${metrics.rescue_percentage}% of replied (${metrics.resolved_conversations} resolved)`,
       icon: TrendingUp,
       tone: "text-emerald-400",
     },
     {
-      label: "Resolved Conversations",
-      value: metrics.resolved_conversations.toLocaleString(),
-      sub: `${metrics.rto_confirmed} RTO · ${metrics.opted_out} opted out`,
+      label: "RTO & Opt-Out (TMS)",
+      value: `${metrics.rto_confirmed} / ${metrics.opted_out}`,
+      sub: "Confirmed RTO / STOP opt-outs",
       icon: CheckCircle2,
       tone: "text-teal-400",
     },
@@ -48,26 +55,19 @@ export function MetricsOverview({ metrics }: Props) {
     {
       label: "Median Time to Resolve",
       value: `${metrics.median_resolution_minutes}m`,
-      sub: `Avg: ${metrics.avg_resolution_minutes}m (SLA <120m)`,
+      sub: `Avg: ${metrics.avg_resolution_minutes}m (sandbox session timing)`,
       icon: Clock,
       tone: "text-indigo-400",
     },
     {
-      label: "Cost / Rescued Shipment",
+      label: "AI Cost / Confirmed Rescue",
       value: `₹${metrics.estimated_cost_per_rescued_inr.toFixed(2)}`,
-      sub: metrics.llm_mode === "deterministic_fallback" ? "Deterministic NLU (budget ₹10)" : "LLM + NLU hybrid",
+      sub: metrics.llm_mode === "deterministic_fallback" ? "Deterministic fallback (₹0 LLM spend)" : "Actual LLM token spend / rescue",
       icon: IndianRupee,
       tone: "text-emerald-400",
     },
     {
-      label: "Active Languages",
-      value: `${Object.keys(metrics.by_language).length || 4}`,
-      sub: "EN · HI · Hinglish · TA",
-      icon: Users,
-      tone: "text-violet-400",
-    },
-    {
-      label: "Safety Mode",
+      label: "Safety & PII Posture",
       value: "PII Masked",
       sub: "STOP enforced · Zero false promises",
       icon: ShieldAlert,
@@ -81,6 +81,11 @@ export function MetricsOverview({ metrics }: Props) {
 
   return (
     <div className="space-y-5">
+      {metrics.sandbox_environment && (
+        <div className="rounded-xl bg-sky-950/60 border border-sky-800/80 px-4 py-2.5 text-xs text-sky-200">
+          <strong>Sandbox Environment Metrics:</strong> Conversations reflect simulated Web Chat and Evaluation API sessions backed by the Dellivery TMS Sandbox. Rescued counts strictly require confirmed TMS write operations (<code>succeeded</code> or <code>reconciled</code>). External WhatsApp BSP delivery is <strong>{metrics.external_whatsapp_delivered}</strong>.
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {cards.map((c) => {
           const Icon = c.icon;

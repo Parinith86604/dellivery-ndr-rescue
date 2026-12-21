@@ -1,5 +1,5 @@
 from pathlib import Path
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session
 
 from .config import get_settings
@@ -51,6 +51,16 @@ def build_engine(database_url: str | None = None):
 
 engine = build_engine()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def ensure_schema_migrations(target_engine) -> None:
+    """Idempotently add new columns when upgrading an existing SQLite/PostgreSQL schema."""
+    insp = inspect(target_engine)
+    if "conversations" in insp.get_table_names():
+        cols = {c["name"] for c in insp.get_columns("conversations")}
+        if "channel" not in cols:
+            with target_engine.begin() as conn:
+                conn.execute(text("ALTER TABLE conversations ADD COLUMN channel VARCHAR(32) NOT NULL DEFAULT 'web_simulator'"))
 
 
 def get_db():

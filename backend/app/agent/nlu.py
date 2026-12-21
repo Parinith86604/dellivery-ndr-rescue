@@ -85,9 +85,9 @@ _DELIVERY_HINT_RE = re.compile(
 )
 
 _AFFIRMATIVE_PATTERNS = [
-    re.compile(r"^\s*(?:yes|yeah|yep|yup|correct|ok|okay|sure|confirm|confirmed|right|haan|han|ha|haanji|sahi|sahi hai|haan sahi hai|theek|thik|theek hai|thik hai|bilkul|ji|yes,?\s*correct|go ahead|proceed)[.!\s]*$", re.IGNORECASE),
-    re.compile(r"^\s*(?:हाँ|हां|जी|सही है|हाँ,?\s*सही है|ठीक है|कर दीजिए)[.!\s।]*$"),
-    re.compile(r"^\s*(?:ஆம்|சரி|ஆம்,?\s*சரி|ஆமா|ஓகே)[.!\s]*$"),
+    re.compile(r"^\s*(?:yes|yeah|yep|yup|correct|ok|okay|sure|confirm|confirmed|right|haan|han|ha|haanji|ji\s+haan|sahi|sahi hai|haan sahi hai|theek|thik|theek hai|thik hai|haan theek hai|bilkul|ji|yes,?\s*correct|okay,?\s*confirmed?|ok,?\s*confirmed?|yes,?\s*please|go ahead|proceed)[.!\s]*$", re.IGNORECASE),
+    re.compile(r"^\s*(?:हाँ|हां|जी|जी हाँ|सही है|हाँ,?\s*सही है|ठीक है|ठीक है,?\s*कर दीजिए|कर दीजिए)[.!\s।]*$"),
+    re.compile(r"^\s*(?:ஆம்|சரி|ஆம்,?\s*சரி|ஆமா|ஓகே|சரி செய்யுங்கள்)[.!\s]*$"),
     re.compile(r"\b(?:yes,?\s*correct|haan\s+sahi\s+hai|confirm\s+(?:it|please)|go\s+ahead)\b", re.IGNORECASE),
 ]
 
@@ -123,11 +123,11 @@ def extract_reattempt_details(text: str, today_ist: date) -> ExtractedReattempt:
     res = ExtractedReattempt()
 
     # Check multi-word "day after tomorrow" and Tamil "நாளை மறுநாள்" BEFORE single-word "tomorrow"/"நாளை"
-    if re.search(r"\bday\s+after\s+tomorrow\b|\bparso\b|\bparson\b", lower) or "परसों" in text or "நாளை மறுநாள்" in text:
+    if re.search(r"\bday\s+after\s+tomorrow\b|\bparso\b|\bparson\b|\b(?:in|after)\s+(?:2|two)\s+days?\b", lower) or "परसों" in text or "நாளை மறுநாள்" in text:
         res.day_offset = 2
-    elif re.search(r"\btomorrow\b|\bkal\b", lower) or "कल" in text or "நாளை" in text:
+    elif re.search(r"\btomorrow\b|\bkal\b|\b(?:in|after)\s+(?:1|one)\s+day\b", lower) or "कल" in text or "நாளை" in text:
         res.day_offset = 1
-    elif re.search(r"\b(?:after\s+3\s+days|3\s+days|three\s+days|teen\s+din|3\s+din)\b", lower) or "तीन दिन" in text or "3 दिन" in text or "3 நாள்" in text:
+    elif re.search(r"\b(?:after\s+3\s+days|in\s+3\s+days|in\s+three\s+days|after\s+three\s+days|3\s+days|three\s+days|teen\s+din|3\s+din)\b", lower) or "तीन दिन" in text or "3 दिन" in text or "3 நாள்" in text:
         res.day_offset = 3
     elif re.search(r"\btoday\b|\baaj\b", lower) or "आज" in text or "இன்று" in text:
         res.day_offset = 0

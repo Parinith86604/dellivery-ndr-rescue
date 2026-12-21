@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 from functools import lru_cache
 from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,11 +17,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     enable_eval_endpoints: bool = True
     secret_key: str = "dev-only-ephemeral-secret-key-change-me"
+    session_ttl_hours: int = 24
+    cors_origins: str = ""
 
     database_url: str = "sqlite:///./data/ndr_rescue.db"
 
     tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
     tms_api_key: str = ""
+    tms_webhook_secret: str = ""
     tms_rate_limit_per_min: int = 26
     tms_poll_interval_seconds: int = 120
     tms_request_timeout_seconds: float = 12.0
@@ -41,6 +46,16 @@ class Settings(BaseSettings):
     @property
     def is_llm_active(self) -> bool:
         return self.llm_provider != "none" and bool(self.llm_api_key.strip())
+
+    @property
+    def effective_webhook_secret(self) -> str:
+        if self.tms_webhook_secret.strip():
+            return self.tms_webhook_secret.strip()
+        return hmac.new(
+            self.secret_key.encode("utf-8"),
+            b"dellivery-tms-webhook-v1",
+            hashlib.sha256,
+        ).hexdigest()[:32]
 
 
 @lru_cache
