@@ -140,6 +140,19 @@ def _scrub_structured_arg(value: Any) -> Any:
 
 class PiiRedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+            client_addr, method, full_path, http_version, status_code = record.args
+            record.args = (
+                redact_log_text(str(client_addr)),
+                str(method),
+                redact_log_text(str(full_path)),
+                str(http_version),
+                status_code,
+            )
+            if isinstance(record.msg, str):
+                record.msg = redact_log_text(record.msg)
+            return True
+
         if record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(_scrub_structured_arg(a) for a in record.args)

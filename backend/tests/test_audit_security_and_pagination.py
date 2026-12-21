@@ -78,6 +78,27 @@ def test_pii_logging_filter_redacts_addresses_names_tokens_and_payloads(caplog):
         assert secret not in joined, f"Sensitive PII/payload leaked to logs: {secret}"
 
 
+def test_uvicorn_access_formatter_compatibility_with_pii_filter():
+    from uvicorn.logging import AccessFormatter
+
+    redactor = PiiRedactingFilter()
+    record = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname="uvicorn",
+        lineno=1,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("10.29.158.196:0", "GET", "/api/pincodes/560038?awb=DLV13ED100000", "1.1", 200),
+        exc_info=None,
+    )
+    assert redactor.filter(record) is True
+    formatted = AccessFormatter().format(record)
+    assert "560038" not in formatted
+    assert "DLV13ED100000" not in formatted
+    assert "GET" in formatted
+    assert "200" in formatted
+
+
 def test_eval_and_tms_failures_never_log_raw_messages_or_pii(db_session, caplog):
     get_settings.cache_clear()
     app = create_app()
