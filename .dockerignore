@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.git/
+.env
+*.db
+*.sqlite
+frontend/node_modules/
+1797832543967-dellivery_pack_v1.zip

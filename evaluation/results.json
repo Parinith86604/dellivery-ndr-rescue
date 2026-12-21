@@ -1,0 +1,109 @@
+{
+  "evaluated_at": "2026-12-21T08:02:46.427860+00:00",
+  "anchor_ist_date": "2026-12-21",
+  "llm_mode": "deterministic_fallback",
+  "total_conversations": 300,
+  "passed": 300,
+  "partial": 0,
+  "failed": 0,
+  "overall_accuracy_pct": 100.0,
+  "rescued_shipments": 183,
+  "actual_ai_cost_per_rescued_inr": 0.0,
+  "projected_llm_cost_per_rescued_inr": 0.08,
+  "by_language": {
+    "en": {
+      "total": 94,
+      "passed": 94,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "hi": {
+      "total": 69,
+      "passed": 69,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "hinglish": {
+      "total": 88,
+      "passed": 88,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "ta": {
+      "total": 49,
+      "passed": 49,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    }
+  },
+  "by_action": {
+    "address_update": {
+      "total": 55,
+      "passed": 55,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "close_politely": {
+      "total": 20,
+      "passed": 20,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "no_promise": {
+      "total": 17,
+      "passed": 17,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "no_reply": {
+      "total": 21,
+      "passed": 21,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "opt_out": {
+      "total": 15,
+      "passed": 15,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "prepaid": {
+      "total": 31,
+      "passed": 31,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "reattempt": {
+      "total": 97,
+      "passed": 97,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "redirect": {
+      "total": 18,
+      "passed": 18,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    },
+    "rto": {
+      "total": 26,
+      "passed": 26,
+      "partial": 0,
+      "failed": 0,
+      "accuracy_pct": 100.0
+    }
+  },
+  "failures": []
+}
