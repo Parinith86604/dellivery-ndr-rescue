@@ -1,6 +1,6 @@
 # Evaluation Report — 300 Sample Conversations
 
-- **Evaluated At (UTC):** 2026-12-21T09:27:01.509062+00:00
+- **Evaluated At (UTC):** 2026-12-21T09:54:58.834159+00:00
 - **IST Reference Date:** 2026-12-21
 - **Inference Mode:** `deterministic_fallback` (deterministic local NLU + PII-redacted guardrails)
 - **Total Conversations:** 300

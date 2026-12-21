@@ -182,165 +182,183 @@ def batch_ingest_ndrs_and_start_conversations(
 
     ingested_new = 0
     convs_started = 0
-    pending_in_batch = 0
 
-    for payload in items:
-        awb = payload.get("awb")
-        if not awb:
-            continue
-        ndr_id = payload.get("ndr_id") or f"NDR-{awb}-{payload.get('attempt_no', 1)}"
-        brand = payload.get("brand") or "Unknown"
+    # Process in chunked stages with explicit flushes so PostgreSQL foreign keys
+    # (BrandConfig/Customer -> Shipment/Conversation -> NdrEvent/Message/Timeline)
+    # are always inserted in strict topological order.
+    for chunk_start in range(0, len(items), batch_size):
+        chunk = items[chunk_start : chunk_start + batch_size]
+        stage1_brands: list[BrandConfig] = []
+        stage1_customers: list[Customer] = []
+        stage2_shipments: list[Shipment] = []
+        stage2_convs: list[Conversation] = []
+        stage3_ndrs: list[NdrEvent] = []
+        stage3_msgs: list[Message] = []
+        stage3_timelines: list[ShipmentTimeline] = []
 
-        need_ndr = ndr_id not in existing_ndr_ids
-        need_conv = start_conversations and (awb not in existing_conv_awbs)
-        if not need_ndr and not need_conv:
-            continue
+        for payload in chunk:
+            awb = payload.get("awb")
+            if not awb:
+                continue
+            ndr_id = payload.get("ndr_id") or f"NDR-{awb}-{payload.get('attempt_no', 1)}"
+            brand = payload.get("brand") or "Unknown"
 
-        brand_cfg = brands_by_name.get(brand)
-        if brand_cfg is None:
-            brand_cfg = BrandConfig(brand=brand)
-            db.add(brand_cfg)
-            brands_by_name[brand] = brand_cfg
+            need_ndr = ndr_id not in existing_ndr_ids
+            need_conv = start_conversations and (awb not in existing_conv_awbs)
+            if not need_ndr and not need_conv:
+                continue
 
-        cust_raw = payload.get("customer") or {}
-        phone_raw = cust_raw.get("phone") or f"0000000000_{awb}"
-        p_hash = hash_phone(phone_raw)
-        customer = customers_by_hash.get(p_hash)
-        if customer is None:
-            customer = Customer(
-                id=new_uuid(),
-                name=cust_raw.get("name") or "Customer",
-                phone_hash=p_hash,
-                phone_masked=mask_phone(phone_raw),
-                preferred_language=cust_raw.get("preferred_language"),
-            )
-            db.add(customer)
-            customers_by_hash[p_hash] = customer
+            brand_cfg = brands_by_name.get(brand)
+            if brand_cfg is None:
+                brand_cfg = BrandConfig(brand=brand)
+                stage1_brands.append(brand_cfg)
+                brands_by_name[brand] = brand_cfg
 
-        addr = payload.get("address") or {}
-        if awb not in existing_awbs:
-            ship_opted_out = bool(False if source in ("eval", "sandbox") else customer.opted_out)
-            shipment = Shipment(
-                awb=awb,
-                brand=brand,
-                customer_id=customer.id,
-                status="NDR",
-                payment_mode=payload.get("payment_mode") or "COD",
-                cod_amount=int(payload.get("cod_amount") or 0),
-                address_line1=addr.get("line1") or "",
-                address_landmark=addr.get("landmark"),
-                address_city=addr.get("city") or "",
-                address_pincode=addr.get("pincode") or "",
-                opted_out=ship_opted_out,
-                items_json=payload.get("items") or [],
-            )
-            db.add(shipment)
-            existing_awbs.add(awb)
-
-        reason_code = payload.get("reason_code") or "CUSTOMER_NOT_REACHABLE"
-        attempted_at = _parse_iso(payload.get("attempted_at"))
-
-        if need_ndr:
-            attempt_no = int(payload.get("attempt_no") or 1)
-            db.add(
-                NdrEvent(
+            cust_raw = payload.get("customer") or {}
+            phone_raw = cust_raw.get("phone") or f"0000000000_{awb}"
+            p_hash = hash_phone(phone_raw)
+            customer = customers_by_hash.get(p_hash)
+            if customer is None:
+                customer = Customer(
                     id=new_uuid(),
-                    ndr_id=ndr_id,
-                    awb=awb,
-                    brand=brand,
-                    reason_code=reason_code,
-                    courier_remark=payload.get("courier_remark") or "",
-                    attempt_no=attempt_no,
-                    attempted_at=attempted_at,
-                    source=source,
-                    tms_status=payload.get("status") or "open",
-                    raw_payload={"ndr_id": ndr_id, "reason_code": reason_code, "attempt_no": attempt_no},
+                    name=cust_raw.get("name") or "Customer",
+                    phone_hash=p_hash,
+                    phone_masked=mask_phone(phone_raw),
+                    preferred_language=cust_raw.get("preferred_language"),
                 )
-            )
-            existing_ndr_ids.add(ndr_id)
-            ingested_new += 1
+                stage1_customers.append(customer)
+                customers_by_hash[p_hash] = customer
 
-            ext_key = hashlib.sha256(f"{awb}|NDR_INGESTED|{ndr_id}".encode("utf-8")).hexdigest()[:40]
-            if ext_key not in existing_ext_keys:
-                db.add(
-                    ShipmentTimeline(
-                        id=new_uuid(),
+            addr = payload.get("address") or {}
+            if awb not in existing_awbs:
+                ship_opted_out = bool(False if source in ("eval", "sandbox") else customer.opted_out)
+                stage2_shipments.append(
+                    Shipment(
                         awb=awb,
-                        source="agent",
-                        event_type="NDR_INGESTED",
-                        detail=f"{reason_code} (attempt {attempt_no}, source={source})",
-                        event_at=attempted_at,
-                        external_key=ext_key,
+                        brand=brand,
+                        customer_id=customer.id,
+                        status="NDR",
+                        payment_mode=payload.get("payment_mode") or "COD",
+                        cod_amount=int(payload.get("cod_amount") or 0),
+                        address_line1=addr.get("line1") or "",
+                        address_landmark=addr.get("landmark"),
+                        address_city=addr.get("city") or "",
+                        address_pincode=addr.get("pincode") or "",
+                        opted_out=ship_opted_out,
+                        items_json=payload.get("items") or [],
                     )
                 )
-                existing_ext_keys.add(ext_key)
+                existing_awbs.add(awb)
 
-        if need_conv:
-            lang = cust_raw.get("preferred_language") or customer.preferred_language or "en"
-            supported = brand_cfg.supported_languages or ["en", "hi", "hinglish", "ta"]
-            if lang not in supported:
-                lang = "en"
-            opted_out = bool(customer.opted_out or (awb in opt_out_awbs) or (p_hash in opt_out_hashes))
-            conv_id = new_uuid()
-            db.add(
-                Conversation(
-                    id=conv_id,
-                    awb=awb,
-                    ndr_id=ndr_id,
-                    customer_id=customer.id,
-                    brand=brand,
-                    reason_code=reason_code,
-                    language=lang,
-                    status="opted_out" if opted_out else "awaiting_customer",
-                    state="opted_out" if opted_out else "greeting_sent",
-                    collected_data={},
-                    opted_out=opted_out,
-                    eval_mode=False,
-                    channel="web_simulator",
-                    llm_mode=llm_mode,
-                )
-            )
-            existing_conv_awbs.add(awb)
-            convs_started += 1
+            reason_code = payload.get("reason_code") or "CUSTOMER_NOT_REACHABLE"
+            attempted_at = _parse_iso(payload.get("attempted_at"))
 
-            if not opted_out:
-                greet = greeting_message(
-                    reason_code=reason_code,
-                    brand=brand,
-                    customer_name=customer.name,
-                    cod_amount=int(payload.get("cod_amount") or 0),
-                    language=lang,
-                    tone=brand_cfg.tone,
-                    custom_greeting=brand_cfg.custom_greeting,
-                )
-                db.add(
-                    Message(
+            if need_ndr:
+                attempt_no = int(payload.get("attempt_no") or 1)
+                stage3_ndrs.append(
+                    NdrEvent(
                         id=new_uuid(),
-                        conversation_id=conv_id,
-                        sender="agent",
-                        text=greet,
+                        ndr_id=ndr_id,
+                        awb=awb,
+                        brand=brand,
+                        reason_code=reason_code,
+                        courier_remark=payload.get("courier_remark") or "",
+                        attempt_no=attempt_no,
+                        attempted_at=attempted_at,
+                        source=source,
+                        tms_status=payload.get("status") or "open",
+                        raw_payload={"ndr_id": ndr_id, "reason_code": reason_code, "attempt_no": attempt_no},
+                    )
+                )
+                existing_ndr_ids.add(ndr_id)
+                ingested_new += 1
+
+                ext_key = hashlib.sha256(f"{awb}|NDR_INGESTED|{ndr_id}".encode("utf-8")).hexdigest()[:40]
+                if ext_key not in existing_ext_keys:
+                    stage3_timelines.append(
+                        ShipmentTimeline(
+                            id=new_uuid(),
+                            awb=awb,
+                            source="agent",
+                            event_type="NDR_INGESTED",
+                            detail=f"{reason_code} (attempt {attempt_no}, source={source})",
+                            event_at=attempted_at,
+                            external_key=ext_key,
+                        )
+                    )
+                    existing_ext_keys.add(ext_key)
+
+            if need_conv:
+                lang = cust_raw.get("preferred_language") or customer.preferred_language or "en"
+                supported = brand_cfg.supported_languages or ["en", "hi", "hinglish", "ta"]
+                if lang not in supported:
+                    lang = "en"
+                opted_out = bool(customer.opted_out or (awb in opt_out_awbs) or (p_hash in opt_out_hashes))
+                conv_id = new_uuid()
+                stage2_convs.append(
+                    Conversation(
+                        id=conv_id,
+                        awb=awb,
+                        ndr_id=ndr_id,
+                        customer_id=customer.id,
+                        brand=brand,
+                        reason_code=reason_code,
                         language=lang,
-                        intent="greeting",
-                        is_reminder=False,
+                        status="opted_out" if opted_out else "awaiting_customer",
+                        state="opted_out" if opted_out else "greeting_sent",
+                        collected_data={},
+                        opted_out=opted_out,
+                        eval_mode=False,
+                        channel="web_simulator",
+                        llm_mode=llm_mode,
                     )
                 )
-                db.add(
-                    ShipmentTimeline(
-                        id=new_uuid(),
-                        awb=awb,
-                        source="agent",
-                        event_type="CONVERSATION_STARTED",
-                        detail=f"Sent opening WhatsApp message ({lang}) for {reason_code}",
-                        event_at=datetime.now(timezone.utc),
+                existing_conv_awbs.add(awb)
+                convs_started += 1
+
+                if not opted_out:
+                    greet = greeting_message(
+                        reason_code=reason_code,
+                        brand=brand,
+                        customer_name=customer.name,
+                        cod_amount=int(payload.get("cod_amount") or 0),
+                        language=lang,
+                        tone=brand_cfg.tone,
+                        custom_greeting=brand_cfg.custom_greeting,
                     )
-                )
+                    stage3_msgs.append(
+                        Message(
+                            id=new_uuid(),
+                            conversation_id=conv_id,
+                            sender="agent",
+                            text=greet,
+                            language=lang,
+                            intent="greeting",
+                            is_reminder=False,
+                        )
+                    )
+                    stage3_timelines.append(
+                        ShipmentTimeline(
+                            id=new_uuid(),
+                            awb=awb,
+                            source="agent",
+                            event_type="CONVERSATION_STARTED",
+                            detail=f"Sent opening WhatsApp message ({lang}) for {reason_code}",
+                            event_at=datetime.now(timezone.utc),
+                        )
+                    )
 
-        pending_in_batch += 1
-        if pending_in_batch >= batch_size:
-            db.commit()
-            pending_in_batch = 0
+        if not (stage1_brands or stage1_customers or stage2_shipments or stage2_convs or stage3_ndrs or stage3_msgs or stage3_timelines):
+            continue
 
-    if pending_in_batch > 0:
+        if stage1_brands or stage1_customers:
+            db.add_all(stage1_brands + stage1_customers)
+            db.flush()
+        if stage2_shipments or stage2_convs:
+            db.add_all(stage2_shipments + stage2_convs)
+            db.flush()
+        if stage3_ndrs or stage3_msgs or stage3_timelines:
+            db.add_all(stage3_ndrs + stage3_msgs + stage3_timelines)
         db.commit()
 
     return ingested_new, convs_started
