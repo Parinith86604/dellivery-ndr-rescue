@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import statistics
@@ -36,7 +37,7 @@ from ..schemas import (
 )
 from ..services.scheduler import SCHEDULER_METRICS, scheduler
 from ..tms.client import TmsApiError, TmsClient
-from ..tms.ingestion import ingest_ndr_payload
+from ..tms.ingestion import batch_ingest_ndrs_and_start_conversations, ingest_ndr_payload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["ops"], dependencies=[Depends(require_operator)])
@@ -188,7 +189,11 @@ def list_ndrs(
     if reason_code:
         q = q.filter(NdrEvent.reason_code == reason_code)
 
-    rows = q.order_by(NdrEvent.attempted_at.desc()).all()
+    if not status and not outcome:
+        total = q.count()
+        rows = q.order_by(NdrEvent.attempted_at.desc()).offset(offset).limit(limit).all()
+    else:
+        rows = q.order_by(NdrEvent.attempted_at.desc()).all()
 
     # Map latest conversation per AWB cleanly without duplicating AWB rows
     awbs = [ship.awb for _, ship, _ in rows]
@@ -238,8 +243,9 @@ def list_ndrs(
                 else None,
             }
         )
-    total = len(items)
-    return {"total": total, "items": items[offset : offset + limit]}
+    if not status and not outcome:
+        return {"total": total, "items": items}
+    return {"total": len(items), "items": items[offset : offset + limit]}
 
 
 @router.get("/conversations/{conversation_id}")
@@ -638,14 +644,13 @@ async def provision_sandbox_tenant(db: Session = Depends(get_db)):
         per_page=50,
         max_pages=None,
     )
-    orchestrator = ConversationOrchestrator()
-    ingested = 0
-    for item in ndrs:
-        ndr, is_new = ingest_ndr_payload(db, item, source="poll")
-        if is_new:
-            ingested += 1
-        if not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
-            orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
+    ingested, _ = await asyncio.to_thread(
+        batch_ingest_ndrs_and_start_conversations,
+        db,
+        ndrs,
+        source="poll",
+        start_conversations=True,
+    )
     return {
         "tenant_id": res.get("tenant_id"),
         "tms_connected": True,
@@ -666,16 +671,13 @@ async def sync_tms_ndrs(payload: TmsSyncRequest, db: Session = Depends(get_db)):
         per_page=50,
         max_pages=payload.max_pages,
     )
-    orchestrator = ConversationOrchestrator()
-    ingested = 0
-    started = 0
-    for item in ndrs:
-        ndr, is_new = ingest_ndr_payload(db, item, source="poll")
-        if is_new:
-            ingested += 1
-        if payload.start_conversations and not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
-            orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
-            started += 1
+    ingested, started = await asyncio.to_thread(
+        batch_ingest_ndrs_and_start_conversations,
+        db,
+        ndrs,
+        source="poll",
+        start_conversations=payload.start_conversations,
+    )
     return {
         "fetched": len(ndrs),
         "ingested_new": ingested,

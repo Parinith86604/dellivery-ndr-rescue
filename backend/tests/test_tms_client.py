@@ -75,9 +75,19 @@ async def test_tms_full_pagination_exceeds_10_pages_and_accounts_for_2000_source
         assert reached_end is True
         assert len(items) == 2000
 
-        for item in items:
-            ingest_ndr_payload(db_session, item, source="poll")
+        from backend.app.models import Conversation
+        from backend.app.tms.ingestion import batch_ingest_ndrs_and_start_conversations
+
+        ingested, started = batch_ingest_ndrs_and_start_conversations(db_session, items, source="poll", start_conversations=True)
+        assert ingested == 2000
+        assert started == 2000
         assert db_session.query(NdrEvent).count() == 2000
+        assert db_session.query(Conversation).count() == 2000
+
+        # Second pass on same 2,000 items is completely deduplicated
+        ingested2, started2 = batch_ingest_ndrs_and_start_conversations(db_session, items, source="poll", start_conversations=True)
+        assert ingested2 == 0
+        assert started2 == 0
 
 
 @pytest.mark.asyncio

@@ -137,12 +137,14 @@ class TmsClient:
         json_body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
         authenticated: bool = True,
+        http_client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
         last_exc: Exception | None = None
         url = f"{self.base_url}{path}"
         limiter_key = self.api_key if authenticated and self.api_key else "__public__"
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds, verify=_SHARED_SSL_CONTEXT) as client:
+        async def _execute_with_client(client: httpx.AsyncClient) -> dict[str, Any]:
+            nonlocal last_exc
             for attempt in range(self.max_retries + 1):
                 await self.rate_limiter.acquire(limiter_key)
                 try:
@@ -186,7 +188,12 @@ class TmsClient:
 
                 return resp.json()
 
-        raise TmsApiError(f"TMS request exhausted retries: {last_exc}")
+            raise TmsApiError(f"TMS request exhausted retries: {last_exc}")
+
+        if http_client is not None:
+            return await _execute_with_client(http_client)
+        async with httpx.AsyncClient(timeout=self.timeout_seconds, verify=_SHARED_SSL_CONTEXT) as client:
+            return await _execute_with_client(client)
 
     def _backoff_delay(self, attempt: int) -> float:
         base = self.backoff_base_seconds * (2 ** attempt)
@@ -214,11 +221,12 @@ class TmsClient:
         page: int = 1,
         per_page: int = 50,
         awb: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"status": status, "page": page, "per_page": per_page}
         if awb:
             params["awb"] = awb
-        return await self._request("GET", "/v1/ndr", params=params)
+        return await self._request("GET", "/v1/ndr", params=params, http_client=http_client)
 
     async def fetch_all_ndrs_paginated(
         self,
@@ -235,15 +243,16 @@ class TmsClient:
         page: int | None = 1
         pages_fetched = 0
 
-        while page is not None and (max_pages is None or pages_fetched < max_pages):
-            res = await self.list_ndrs(status=status, page=page, per_page=per_page)
-            for item in res.get("data") or []:
-                nid = item.get("ndr_id")
-                if nid and nid not in seen_ids:
-                    seen_ids.add(nid)
-                    collected.append(item)
-            page = res.get("next_page")
-            pages_fetched += 1
+        async with httpx.AsyncClient(timeout=self.timeout_seconds, verify=_SHARED_SSL_CONTEXT) as shared_client:
+            while page is not None and (max_pages is None or pages_fetched < max_pages):
+                res = await self.list_ndrs(status=status, page=page, per_page=per_page, http_client=shared_client)
+                for item in res.get("data") or []:
+                    nid = item.get("ndr_id")
+                    if nid and nid not in seen_ids:
+                        seen_ids.add(nid)
+                        collected.append(item)
+                page = res.get("next_page")
+                pages_fetched += 1
         return collected, pages_fetched, page is None
 
     async def fetch_all_ndrs(

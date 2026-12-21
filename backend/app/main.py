@@ -20,7 +20,7 @@ from .models import Conversation, NdrEvent
 from .safety.logging_filter import configure_safe_logging
 from .services.scheduler import poll_tms_and_initiate_job, start_scheduler, stop_scheduler
 from .tms.client import TmsClient
-from .tms.ingestion import ingest_ndr_payload
+from .tms.ingestion import batch_ingest_ndrs_and_start_conversations, ingest_ndr_payload
 
 logger = logging.getLogger(__name__)
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
@@ -60,11 +60,8 @@ async def _bootstrap_initial_data() -> None:
         pack_path = Path("data/source_pack/ndr_events.jsonl")
         if pack_path.exists() and settings.app_env != "test":
             lines = [json.loads(line) for line in pack_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            for item in lines:
-                ndr, _ = ingest_ndr_payload(db, item, source="pilot_pack")
-                if not db.query(Conversation).filter(Conversation.awb == ndr.awb).first():
-                    orchestrator.start_conversation(db, awb=ndr.awb, ndr_id=ndr.ndr_id, reason_code=ndr.reason_code)
-            logger.info("Bootstrapped all %d pilot pack NDR events into database", len(lines))
+            ingested, started = batch_ingest_ndrs_and_start_conversations(db, lines, source="pilot_pack", start_conversations=True)
+            logger.info("Bootstrapped %d pilot pack NDR events (%d conversations)", ingested, started)
     finally:
         db.close()
 

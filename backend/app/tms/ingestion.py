@@ -147,3 +147,200 @@ def ingest_ndr_payload(
     db.commit()
     db.refresh(ndr_event)
     return ndr_event, True
+
+
+def batch_ingest_ndrs_and_start_conversations(
+    db: Session,
+    items: list[dict[str, Any]],
+    *,
+    source: str = "poll",
+    start_conversations: bool = True,
+    batch_size: int = 100,
+) -> tuple[int, int]:
+    """High-throughput chunked ingestion of large NDR feeds (e.g. 2,000+ events) without per-row round-trips.
+
+    Returns (ingested_new_count, conversations_started_count).
+    """
+    if not items:
+        return 0, 0
+
+    from ..agent.templates import greeting_message
+    from ..config import get_settings
+    from ..models import BrandConfig, Conversation, Message, OptOutRecord, new_uuid
+
+    settings = get_settings()
+    llm_mode = "llm" if settings.is_llm_active else "deterministic"
+
+    existing_ndr_ids = {r[0] for r in db.query(NdrEvent.ndr_id).all()}
+    existing_awbs = {r[0] for r in db.query(Shipment.awb).all()}
+    existing_conv_awbs = {r[0] for r in db.query(Conversation.awb).all()}
+    brands_by_name = {b.brand: b for b in db.query(BrandConfig).all()}
+    customers_by_hash = {c.phone_hash: c for c in db.query(Customer).all()}
+    opt_out_awbs = {r[0] for r in db.query(OptOutRecord.awb).all()}
+    opt_out_hashes = {r[0] for r in db.query(OptOutRecord.phone_hash).all()}
+    existing_ext_keys = {r[0] for r in db.query(ShipmentTimeline.external_key).filter(ShipmentTimeline.external_key.isnot(None)).all()}
+
+    ingested_new = 0
+    convs_started = 0
+    pending_in_batch = 0
+
+    for payload in items:
+        awb = payload.get("awb")
+        if not awb:
+            continue
+        ndr_id = payload.get("ndr_id") or f"NDR-{awb}-{payload.get('attempt_no', 1)}"
+        brand = payload.get("brand") or "Unknown"
+
+        need_ndr = ndr_id not in existing_ndr_ids
+        need_conv = start_conversations and (awb not in existing_conv_awbs)
+        if not need_ndr and not need_conv:
+            continue
+
+        brand_cfg = brands_by_name.get(brand)
+        if brand_cfg is None:
+            brand_cfg = BrandConfig(brand=brand)
+            db.add(brand_cfg)
+            brands_by_name[brand] = brand_cfg
+
+        cust_raw = payload.get("customer") or {}
+        phone_raw = cust_raw.get("phone") or f"0000000000_{awb}"
+        p_hash = hash_phone(phone_raw)
+        customer = customers_by_hash.get(p_hash)
+        if customer is None:
+            customer = Customer(
+                id=new_uuid(),
+                name=cust_raw.get("name") or "Customer",
+                phone_hash=p_hash,
+                phone_masked=mask_phone(phone_raw),
+                preferred_language=cust_raw.get("preferred_language"),
+            )
+            db.add(customer)
+            customers_by_hash[p_hash] = customer
+
+        addr = payload.get("address") or {}
+        if awb not in existing_awbs:
+            ship_opted_out = bool(False if source in ("eval", "sandbox") else customer.opted_out)
+            shipment = Shipment(
+                awb=awb,
+                brand=brand,
+                customer_id=customer.id,
+                status="NDR",
+                payment_mode=payload.get("payment_mode") or "COD",
+                cod_amount=int(payload.get("cod_amount") or 0),
+                address_line1=addr.get("line1") or "",
+                address_landmark=addr.get("landmark"),
+                address_city=addr.get("city") or "",
+                address_pincode=addr.get("pincode") or "",
+                opted_out=ship_opted_out,
+                items_json=payload.get("items") or [],
+            )
+            db.add(shipment)
+            existing_awbs.add(awb)
+
+        reason_code = payload.get("reason_code") or "CUSTOMER_NOT_REACHABLE"
+        attempted_at = _parse_iso(payload.get("attempted_at"))
+
+        if need_ndr:
+            attempt_no = int(payload.get("attempt_no") or 1)
+            db.add(
+                NdrEvent(
+                    id=new_uuid(),
+                    ndr_id=ndr_id,
+                    awb=awb,
+                    brand=brand,
+                    reason_code=reason_code,
+                    courier_remark=payload.get("courier_remark") or "",
+                    attempt_no=attempt_no,
+                    attempted_at=attempted_at,
+                    source=source,
+                    tms_status=payload.get("status") or "open",
+                    raw_payload={"ndr_id": ndr_id, "reason_code": reason_code, "attempt_no": attempt_no},
+                )
+            )
+            existing_ndr_ids.add(ndr_id)
+            ingested_new += 1
+
+            ext_key = hashlib.sha256(f"{awb}|NDR_INGESTED|{ndr_id}".encode("utf-8")).hexdigest()[:40]
+            if ext_key not in existing_ext_keys:
+                db.add(
+                    ShipmentTimeline(
+                        id=new_uuid(),
+                        awb=awb,
+                        source="agent",
+                        event_type="NDR_INGESTED",
+                        detail=f"{reason_code} (attempt {attempt_no}, source={source})",
+                        event_at=attempted_at,
+                        external_key=ext_key,
+                    )
+                )
+                existing_ext_keys.add(ext_key)
+
+        if need_conv:
+            lang = cust_raw.get("preferred_language") or customer.preferred_language or "en"
+            supported = brand_cfg.supported_languages or ["en", "hi", "hinglish", "ta"]
+            if lang not in supported:
+                lang = "en"
+            opted_out = bool(customer.opted_out or (awb in opt_out_awbs) or (p_hash in opt_out_hashes))
+            conv_id = new_uuid()
+            db.add(
+                Conversation(
+                    id=conv_id,
+                    awb=awb,
+                    ndr_id=ndr_id,
+                    customer_id=customer.id,
+                    brand=brand,
+                    reason_code=reason_code,
+                    language=lang,
+                    status="opted_out" if opted_out else "awaiting_customer",
+                    state="opted_out" if opted_out else "greeting_sent",
+                    collected_data={},
+                    opted_out=opted_out,
+                    eval_mode=False,
+                    channel="web_simulator",
+                    llm_mode=llm_mode,
+                )
+            )
+            existing_conv_awbs.add(awb)
+            convs_started += 1
+
+            if not opted_out:
+                greet = greeting_message(
+                    reason_code=reason_code,
+                    brand=brand,
+                    customer_name=customer.name,
+                    cod_amount=int(payload.get("cod_amount") or 0),
+                    language=lang,
+                    tone=brand_cfg.tone,
+                    custom_greeting=brand_cfg.custom_greeting,
+                )
+                db.add(
+                    Message(
+                        id=new_uuid(),
+                        conversation_id=conv_id,
+                        sender="agent",
+                        text=greet,
+                        language=lang,
+                        intent="greeting",
+                        is_reminder=False,
+                    )
+                )
+                db.add(
+                    ShipmentTimeline(
+                        id=new_uuid(),
+                        awb=awb,
+                        source="agent",
+                        event_type="CONVERSATION_STARTED",
+                        detail=f"Sent opening WhatsApp message ({lang}) for {reason_code}",
+                        event_at=datetime.now(timezone.utc),
+                    )
+                )
+
+        pending_in_batch += 1
+        if pending_in_batch >= batch_size:
+            db.commit()
+            pending_in_batch = 0
+
+    if pending_in_batch > 0:
+        db.commit()
+
+    return ingested_new, convs_started

@@ -9,7 +9,7 @@ from ..config import get_settings
 from ..database import SessionLocal
 from ..models import Conversation
 from ..tms.client import TmsClient
-from ..tms.ingestion import ingest_ndr_payload
+from ..tms.ingestion import batch_ingest_ndrs_and_start_conversations
 
 logger = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler()
@@ -52,26 +52,24 @@ async def poll_tms_and_initiate_job(max_pages: int | None = None) -> int:
         SCHEDULER_METRICS["last_poll_error"] = None
         SCHEDULER_METRICS["last_poll_pages"] = pages_fetched
         SCHEDULER_METRICS["last_poll_reached_end"] = reached_end
-        db = SessionLocal()
-        created_count = 0
-        try:
-            for item in ndrs:
-                ndr, is_new = ingest_ndr_payload(db, item, source="poll")
-                if is_new:
-                    created_count += 1
-                    existing_conv = db.query(Conversation).filter(Conversation.awb == ndr.awb).first()
-                    if existing_conv is None:
-                        orchestrator.start_conversation(
-                            db,
-                            awb=ndr.awb,
-                            ndr_id=ndr.ndr_id,
-                            reason_code=ndr.reason_code,
-                        )
-            SCHEDULER_METRICS["last_poll_ingested"] = created_count
-            if created_count:
-                logger.info("Scheduled TMS poll ingested %d new NDR events across %d pages (reached_end=%s)", created_count, pages_fetched, reached_end)
-        finally:
-            db.close()
+
+        def _sync_db() -> tuple[int, int]:
+            db = SessionLocal()
+            try:
+                return batch_ingest_ndrs_and_start_conversations(db, ndrs, source="poll", start_conversations=True)
+            finally:
+                db.close()
+
+        created_count, started_count = await asyncio.to_thread(_sync_db)
+        SCHEDULER_METRICS["last_poll_ingested"] = created_count
+        if created_count or started_count:
+            logger.info(
+                "Scheduled TMS poll ingested %d new NDRs (%d conversations) across %d pages (reached_end=%s)",
+                created_count,
+                started_count,
+                pages_fetched,
+                reached_end,
+            )
         return created_count
 
 
